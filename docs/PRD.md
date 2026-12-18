@@ -1,0 +1,366 @@
+# PRD — Vein
+
+**Status:** Draft
+**Branch:** `dev`
+**Tanggal:** 2026-12-18
+**Referensi:** kode legacy `Injector/` (branch `main`)
+
+---
+
+## 1. Ringkasan Produk
+
+**Vein** adalah library injeksi DLL Windows untuk arsitektur x86 dan x64 yang dirancang
+ulang dari kode lama `Injector` (`insomnia::injector`). Vein berdiri sendiri
+(standalone) tanpa ketergantungan pada `InsomniaCore`, memakai `asmjit` untuk
+pembangkitan shellcode, dan mendukung injeksi **same-arch maupun cross-bitness**
+(x64 host → x86 target dan x86 host → x64 target).
+
+Vein menyediakan dua metode injeksi (`LoadLibraryX`, `ManualMap`) dan dua metode
+eksekusi (`NtCreateThreadEx`, `ThreadHijack`) dengan perbaikan menyeluruh pada bug
+lifetime, kode generasi, penanganan error, dan portabilitas arsitektur yang ditemukan
+di kode lama.
+
+### 1.1 Tujuan
+
+1. Menyediakan API injeksi yang aman, deterministik, dan mudah dilaporkan errornya.
+2. Mendukung x86 dan x64 dalam satu codebase, termasuk injeksi lintas bitness.
+3. Menghilangkan ketergantungan pada alamat API host di dalam shellcode (ASLR-safe,
+   cross-bitness-safe).
+4. Memperbaiki seluruh bug kritis kode legacy dan menyediakan lifecycle remote stub
+   yang bebas use-after-free.
+5. Menyediakan pipeline ManualMap lengkap: mapping, relokasi, security cookie,
+   import & delay import, exception, TLS, proteksi halaman, dan DllMain.
+
+### 1.2 Non-Tujuan (v1)
+
+- Injeksi ke proses sistem yang dilindungi (PPL/protected process) tidak dijamin.
+- Fitur cloaking lanjutan (erase header, fake header, unlink PEB, fake thread id,
+  hijack handle, dll.) hanya disiapkan slot opsinya; implementasi bertahap di luar
+  inti v1.
+- Dukungan Linux/macOS atau arsitektur ARM/ARM64.
+- ThreadHijack dari host x86 ke target x64 (tidak didukung, lihat §5.2).
+- API C (v1 hanya C++20).
+
+---
+
+## 2. Latar Belakang: Masalah pada `Injector` Lama
+
+Analisis kode legacy menghasilkan temuan berikut yang menjadi dasar kebutuhan Vein.
+
+### 2.1 Bug kritis
+
+| # | Masalah | Lokasi lama |
+|---|---|---|
+| C-1 | **Use-after-free shellcode**: stub remote dibebaskan saat `execute()` selesai padahal thread target masih mengeksekusi `ret` / `jmp` di dalam stub | `Shellcode::~Shellcode`, `Executor<ThreadHijack>` |
+| C-2 | **Security cookie salah tulis**: cookie ditulis ke field `LoadConfig.SecurityCookie` (yang berisi VA pointer), bukan ke variabel yang ditunjuknya | `IntiliazeCookieModule` |
+| C-3 | **VEH handler salah referensi**: handler di-copy ke `base + SizeOfImage`, tetapi data `pImageBase`/`pImageSize` diakses RIP-relative ke `.data` shellcode asli | `ExceptionModule` |
+| C-4 | **ManualMap gagal dengan `DllFile::from_file`**: `DllFile` hanya menyimpan path, sedangkan modul manual map memanggil `get_memory_data()` → `bad_variant_access` | `DllFile`, `ManualMap` |
+| C-5 | **ThreadHijack salah memilih thread & double resume**: perbandingan TID dengan thread host tidak relevan; kandidat terakhir dipakai bila tidak ada yang cocok; `resume_thread` dipanggil dua kali di jalur error | `Executor<ThreadHijack>` |
+| C-6 | **`NtCreateThreadEx` tidak membaca hasil**: wait pada handle yang bisa null; `ExecutionContext` (state/result/win32_error) tidak pernah dibaca | `Executor<NtCreateThreadEx>` |
+
+### 2.2 Kelemahan serius
+
+| # | Masalah | Lokasi lama |
+|---|---|---|
+| M-1 | Upper YMM / x87 / MXCSR tidak dipreservasi pada hijack; `movdqu` XMM dapat merusak state thread | `ThreadHijackModule` |
+| M-2 | Alamat API host (`LI_FN(...)`) ditanam absolut ke shellcode → rapuh terhadap ASLR dan mustahil cross-bitness | `LoadLibraryModule`, `NtAllocModule`, dll. |
+| M-3 | Shellcode berakhir `PAGE_EXECUTE_READWRITE` permanen; error asmjit & status tulis remote tidak dicek | `Shellcode::build` |
+| M-4 | Delay import tidak ditangani; IAT ditulis tanpa validasi/null-check | `LoadImportModule` |
+| M-5 | TLS hook bergantung signature scan ntdll **host** dan struct `TLS_ENTRY` campur `IMAGE_TLS_DIRECTORY` 32-bit | `LdrpHandleTlsDataModule`, `LdrpTlsListModule` |
+| M-6 | Parser/iterasi PE tanpa validasi batas; `DllFile` hanya mengecek byte `MZ` | `DllFile`, pemakaian `Pe::Pe64File` |
+| M-7 | Namespace campur (`insomnia::` vs `Insomnia::`), header yatim (`shellcode_builder.hpp`, `context.hpp`), sumber mati penuh komentar | banyak file |
+| M-8 | Opsi (`CloackOptions`, `ManualMapOptions`, `ThreadCreationOptions`) tidak terhubung ke pipeline | `options.hpp` |
+
+---
+
+## 3. Pengguna & Use Case
+
+- **Pengembang tooling/testing** yang perlu memuat DLL uji ke proses target (same-arch
+  maupun cross-arch) dan menerima hasil/hasil error yang jelas.
+- **Peneliti keamanan/internal** yang memerlukan manual mapping tanpa memanggil
+  `LoadLibrary` target.
+- **Pipeline otomatis** yang memerlukan library statis standalone di proyek C++20
+  dengan build CMake.
+
+Use case utama:
+
+1. Menyuntik DLL x64 ke proses x64 via `ManualMap` + `NtCreateThreadEx`, lalu membaca
+   `imageBase`, hasil `DllMain`, dan `Win32Error`.
+2. Menyuntik DLL x86 ke proses x86 (atau x64 host → target x86) via `LoadLibraryX`.
+3. Menyuntik via `ThreadHijack` pada thread target yang sedang waiting, tanpa merusak
+   state thread.
+4. Mendapatkan laporan tahap kegagalan yang spesifik (mis. gagal di tahap TLS vs
+   DllMain mengembalikan FALSE).
+5. Menjalankan injeksi berulang (stress) tanpa crash/leak akibat lifetime stub.
+
+---
+
+## 4. Lingkup Fungsional (v1)
+
+### 4.1 FR-1 Deteksi & abstraksi proses target
+
+- Membuka proses berdasarkan PID dengan hak akses minimal sesuai operasi.
+- Deteksi arsitektur target via `IsWow64Process2`, fallback `IsWow64Process` + arch host.
+- `Process` RAII (handle ditutup otomatis).
+- `RemoteMemory`: `read`, `write`, `allocate`, `protect`, `free` dengan pointer
+  target-width dan status error eksplisit.
+- Kebijakan alokasi **low (<4 GB)** untuk target x86 dan untuk host x86 → target x64.
+- `ProcessesSnapshot` yang aman (enumerasi proses/thread via
+  `NtQuerySystemInformation(SystemProcessInformation)` dengan validasi).
+
+### 4.2 FR-2 Parser PE
+
+- Mendukung PE32 dan PE32+.
+- Validasi bounds untuk DOS/NT header, section, data directory; menolak image
+  invalid/terpotong dengan error deskriptif.
+- Iterasi relocation: `HIGHLOW` (x86), `DIR64` (x64).
+- Iterasi import (name & ordinal) dan delay import.
+- Ekstraksi: header, section, load config (`SecurityCookie`), TLS directory,
+  exception directory (x64), entry point.
+
+### 4.3 FR-3 Sumber DLL (`Image`)
+
+- `Image::from_file(path)` membaca file ke buffer lalu memvalidasi.
+- `Image::from_memory(span)` memvalidasi buffer.
+- `LoadLibraryX` membutuhkan path file; `ManualMap` membutuhkan bytes image.
+  Ketidakcocokan menghasilkan error yang jelas (bukan `bad_variant_access`).
+
+### 4.4 FR-4 Codegen shellcode
+
+- `asmjit::Environment` dibuat sesuai **arsitektur target** (bukan host).
+- Sistem modul dengan dependency (`depends_on`) dan deduplikasi simbol.
+- `SymbolId` typed (hash FNV-1a consteval) + pencatatan nama untuk diagnostik.
+- Embed data ke section data; tata letak final dipisah page-aligned: halaman kode
+  (`RX`) dan halaman data (`RW`).
+- Alur: compile → `finalize` (cek error) → flatten → resolve fixup →
+  `relocate_to_base` → alokasi remote (low bila perlu) → tulis → `NtProtect` →
+  eksekusi.
+- Tidak ada alamat host yang ditanam ke shellcode. Semua API di-resolve di target.
+
+### 4.5 FR-5 Resolver in-target
+
+- Walk PEB → Ldr → daftar modul (by name hash, case-insensitive).
+- Parsing export table: name, ordinal, forwarder.
+- `GetModuleHandle`, `GetProcAddress`, `LoadLibraryA/W` berbasis resolver ini.
+- Pattern finder di dalam target (untuk `LdrpHandleTlsData`/`LdrpTlsList`) membaca
+  memori ntdll target, bukan host.
+
+### 4.6 FR-6 Metode injeksi: `LoadLibraryX`
+
+- Menyuntikkan stub yang memanggil `LoadLibraryExW(path, nullptr, 0)` di target.
+- Path file di-embed ke data shellcode (UTF-16, null-terminated).
+- Mengembalikan `HMODULE` hasil di `InjectionResult`.
+
+### 4.7 FR-7 Metode injeksi: `ManualMap`
+
+Tahap berurutan di dalam shellcode target; setiap kegagalan mencatat tahap + status
+dan melakukan rollback (free image) bila memungkinkan:
+
+1. **Map**: alokasi `SizeOfImage` (coba `ImageBase`, fallback alamat lain; low bila
+   diperlukan), copy header + section, zero-fill virtual tail.
+2. **Reloc**: `DIR64` (x64) / `HIGHLOW` (x86); skip jika delta 0.
+3. **Cookie**: regenerasi `__security_cookie` dan tulis ke alamat yang ditunjuk
+   field `LoadConfig.SecurityCookie`.
+4. **Imports**: normal + delay import; resolusi via resolver target; tangani ordinal;
+   tulis IAT dengan validasi batas.
+5. **Exception**: x64 — VEH self-contained (data berada di dalam blok yang dicopy) +
+   `RtlAddVectoredExceptionHandler` + `RtlAddFunctionTable`. x86 — penanganan
+   konservatif (tanpa `RUNTIME_FUNCTION`).
+6. **TLS**: `LdrpHandleTlsData` via scan ntdll target, panggil callback, unlink dari
+   `LdrpTlsList`; fallback manual (index + callback thread saat ini) atau error tahap
+   TLS yang eksplisit.
+7. **Protect**: `NtProtectVirtualMemory` per section sesuai karakteristik + header RO.
+8. **DllMain**: panggil `DLL_PROCESS_ATTACH` dengan `lpReserved` dari user data;
+   laporkan hasil boolean.
+9. Kembalikan `imageBase` + status ke host.
+
+### 4.8 FR-8 Metode eksekusi: `NtCreateThreadEx`
+
+- Membuat remote thread pada entri stub.
+- Menunggu handle thread dengan timeout yang dapat dikonfigurasi.
+- Membaca `ExecutionContext` remote setelah thread selesai → `{status,
+  module_result, win32_error, stage, timed_out}`.
+- Membebaskan stub hanya setelah thread benar-benar exit.
+
+### 4.9 FR-9 Metode eksekusi: `ThreadHijack`
+
+- Enumerasi thread target; pilih kandidat: state `Waiting`, bukan `Suspended`/`WrQueue`,
+  prioritas thread yang RIP/EIP-nya berada di ntdll (wait).
+- Suspend, ambil context asli (native untuk same-arch; `Wow64GetThreadContext` untuk
+  x64 host → target x86), build stub sesuai arch, set RIP/EIP ke stub, resume.
+- Preservasi state lengkap: GPR, RFLAGS, FPU/SSE via FXSAVE/FXRSTOR; XSAVE/XRSTOR
+  untuk upper YMM bila CPU mendukung.
+- Rollback: setiap jalur gagal me-restore context asli dan me-resume thread tanpa
+  resume ganda.
+- Tunggu `Completed` dengan timeout; sebelum free, verifikasi RIP/EIP sudah keluar
+  dari rentang stub. Bila tidak dapat diverifikasi → quarantine (tidak free) daripada
+  crash.
+- x86 host → x64 target: tidak didukung (`UnsupportedCrossBitness`).
+
+### 4.10 FR-10 Manajemen lifetime & hasil
+
+- Semua alokasi remote dibungkus RAII; stub punya pemilik yang jelas.
+- `ExecutionContext` remote memakai ordering release/acquire pada field state.
+- Timeout default dapat dikonfigurasi lewat `Options`.
+- `InjectionResult` berisi: `image_base_or_module`, `module_result`, `win32_error`,
+  `stage`, `timed_out`, `remote_alloc_base`, `remote_alloc_size`.
+- Tidak ada exception untuk error runtime; semua dikembalikan sebagai `Result<T>`
+  dengan `Error { code, stage?, ntstatus?, win32_error?, message }`.
+
+### 4.11 FR-11 API publik
+
+```cpp
+namespace vein {
+
+enum class InjectionType { LoadLibraryX, ManualMap };
+enum class ExecutionType { NtCreateThreadEx, ThreadHijack };
+
+struct Options {
+  std::chrono::milliseconds timeout{5000};
+  // slot opsi extensible (cloaking dsb. di luar v1)
+};
+
+Result<InjectionResult> inject(std::uint32_t pid,
+                               const Image& image,
+                               InjectionType method,
+                               ExecutionType executor,
+                               const Options& options = {});
+
+Result<InjectionResult> inject(Process& process,
+                               const Image& image,
+                               InjectionType method,
+                               ExecutionType executor,
+                               const Options& options = {});
+
+} // namespace vein
+```
+
+- `vein/vein.hpp` sebagai single public include.
+- Engine internal templated (`Engine<TraitsX86>`, `Engine<TraitsX64>`) dengan
+  dispatch runtime berdasarkan arch target.
+- Build menghasilkan static library `vein` dengan target CMake `vein::vein`.
+
+---
+
+## 5. Kebutuhan Non-Fungsional
+
+### 5.1 Platform & build
+
+- Windows 10/11, MSVC (C++20, `/W4`, `/permissive-`), CMake.
+- Dua konfigurasi build host: **Win32 (x86)** dan **x64**.
+- Dependency: Windows SDK, ntdll (resolusi dinamis/definisi minimal sendiri),
+  `asmjit` (versi dipin via FetchContent/CMake).
+- Tidak bergantung pada `InsomniaCore` atau phnt (opsional vendored, bukan wajib).
+- Tidak ada `#include` Windows yang bocor ke header publik bila dapat dihindari
+  (opsional: opaque handle/PIMPL).
+
+### 5.2 Matriks dukungan cross-bitness
+
+| Host → Target | LoadLibraryX | ManualMap | NtCreateThreadEx | ThreadHijack |
+|---|---|---|---|---|
+| x64 → x64 | ya | ya | ya | ya |
+| x64 → x86 | ya | ya | ya | ya (WOW64 context) |
+| x86 → x86 | ya | ya | ya | ya |
+| x86 → x64 | ya (region remote low) | ya (image low) | ya | **tidak** — error `UnsupportedCrossBitness` |
+
+### 5.3 Keamanan & keandalan
+
+- Tidak meninggalkan memori `PAGE_EXECUTE_READWRITE`; kode `RX`, data `RW`.
+- Tidak ada alamat API host yang di-embed ke target.
+- Semua iterator PE bounds-checked; input invalid tidak boleh crash.
+- Validasi semua return status NT dan hasil `NtProtect`/`NtWriteVirtualMemory`.
+- Tidak ada kebocoran handle (RAII) dan tidak ada UAF stub.
+
+### 5.4 Diagnostik
+
+- Kode error terstruktur (`ErrorCode`) + tahap ManualMap (`MapStage`).
+- Nama simbol modul tersedia untuk debugging codegen.
+- Opsional logging hook (callback) di build debug.
+
+---
+
+## 6. Arsitektur Ringkas
+
+```
+include/vein/
+  vein.hpp
+  core/{result,error,handle,arch,options}.hpp
+  nt/{ntdll,structs}.hpp
+  pe/{image,reloc,imports}.hpp
+  process/{process,memory,snapshot}.hpp
+  codegen/{compiler,module,symbol,traits_x86,traits_x64}.hpp
+  remote/{stub,context}.hpp
+  shellcode/execution/...
+  shellcode/primitives/...
+  shellcode/manual_map/...
+  engine/engine.hpp
+src/
+  engine_x86.cpp, engine_x64.cpp
+  ... (process, pe, nt, codegen runtime)
+tests/
+```
+
+Keputusan kunci:
+
+- **Arch sebagai tipe compile-time**: `Traits` mendefinisikan ukuran pointer, akses TEB
+  (x86: `fs:[0x18]`, TID `+0x24`, LastError `+0x34`; x64: `gs:[0x30]`, TID `+0x48`,
+  LastError `+0x68`), calling convention modul, register argumen, ukuran `CONTEXT`,
+  tipe relokasi.
+- **Modul shellcode** mengikuti pola lama (`emit`, `requires`, `call`) namun dengan
+  error handling, simbol typed, dan data self-contained.
+- **Semua operasi yang bergantung pada alamat target** dilakukan di shellcode target
+  atau lewat abstraksi pointer target-width.
+
+---
+
+## 7. Kriteria Penerimaan (v1)
+
+1. `LoadLibraryX` dan `ManualMap` berhasil via `NtCreateThreadEx` pada target x64
+   (host x64), target x86 (host x86 dan host x64).
+2. `ThreadHijack` berhasil dan tidak merusak state thread (GPR, flag, FPU/SSE/YMM)
+   pada same-arch dan x64 host → x86 target; x86 host → x64 target mengembalikan
+   `UnsupportedCrossBitness`.
+3. `ManualMap` melaporkan `imageBase`, hasil `DllMain`, dan `Win32Error` dengan benar;
+   DLL dengan relokasi, import, delay import, TLS, dan exception berjalan.
+4. Stress injeksi berulang (≥1000 kali) tidak menghasilkan crash, UAF, atau handle
+   leak.
+5. Input PE invalid/terpotong ditolak dengan error, tanpa crash.
+6. Unit test parser PE lulus untuk fixture PE32 dan PE32+.
+7. Codegen test memverifikasi modul x86 dan x64 ter-compile dari kedua build host.
+8. Tidak ada region remote yang tertinggal `PAGE_EXECUTE_READWRITE` setelah injeksi
+   selesai.
+9. Laporan kegagalan memuat tahap ManualMap dan status spesifik.
+
+---
+
+## 8. Milestone
+
+| Milestone | Isi | Output |
+|---|---|---|
+| M0 | Skeleton: CMake standalone, asmjit FetchContent, build Win32 & x64, spike codegen cross-arch | Build matrix hijau; keputusan kelayakan asmjit cross-arch |
+| M1 | Fondasi: Result/Error, Handle, ntdll resolver, Process + arch detect + low-alloc, RemoteMemory, Snapshot | Unit test fondasi |
+| M2 | Codegen core: traits x86/x64, module system, symbol, data embed, layout/protect, resolver PEB/export in-target | Codegen test x86/x64 |
+| M3 | Eksekusi: BasicExecution, NtCreateThreadEx, ThreadHijack lengkap + reclaim aman | Integration test eksekusi |
+| M4 | Injeksi: LoadLibraryX + seluruh tahap ManualMap + rollback; parser PE32/PE32+ | Integration test injeksi |
+| M5 | Facade publik, options, dokumentasi | API `vein::inject` stabil |
+| M6 | Hardening: stress test, failure-path test, dokumentasi akhir | Kriteria penerimaan terpenuhi |
+
+---
+
+## 9. Risiko & Mitigasi
+
+| Risiko | Dampak | Mitigasi |
+|---|---|---|
+| asmjit tidak bisa emit arsitektur target dari host beda arch | Memblokir cross-bitness | Spike di M0; jika gagal, emit subset instruksi via assembler eksplisit per arch |
+| Pattern scan `LdrpHandleTlsData` berubah antar build Windows | ManualMap gagal di tahap TLS | Scan di ntdll target + fallback manual + error tahap eksplisit |
+| Keterbatasan pointer 32-bit host saat mengakses target x64 >4 GB | Fitur gagal senyap | Kebijakan alokasi low + validasi alamat + error `RemoteAddressOutOfRange` |
+| Thread hijack mengganggu thread kritis | Target crash | Kriteria seleksi thread + rollback + verifikasi RIP/EIP sebelum free |
+| Perbedaan model exception SEH x86 vs x64 | Exception x86 tidak lengkap | Dokumentasikan dukungan konservatif; uji terpisah |
+
+---
+
+## 10. Alur Kerja Branch
+
+- `main`: kode legacy `Injector/` (baseline stabil).
+- `dev`: seluruh pekerjaan pengembangan Vein dan artefak AI agent (PRD, rencana,
+  catatan agent) berada di branch ini.
