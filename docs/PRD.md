@@ -1,6 +1,6 @@
 # PRD — Vein
 
-**Status:** v1 selesai (M0–M6); M7 selesai; M8 ditunda (`docs/M8-NOTES.md`); M9 direncanakan
+**Status:** v1 selesai (M0–M6); M7 selesai; M8 ditunda (`docs/M8-NOTES.md`); M9 direncanakan (`docs/M9-PLAN.md`)
 **Branch:** `dev`
 **Tanggal:** 2026-12-18
 **Referensi:** kode legacy `Injector/` (branch `main`)
@@ -473,7 +473,7 @@ Keputusan kunci:
 | M6 | Hardening: stress test, failure-path test, dokumentasi akhir | Kriteria penerimaan terpenuhi |
 | M7 | Metode injeksi loader: `LoadLibraryExW` (flag), `LdrLoadDll`; internal `LdrpLoadDll`/`LdrpLoadDllInternal` ter-gate | Integration test loader |
 | M8 | Metode eksekusi tambahan: `QueueUserAPC`, `SetWindowsHookEx`, `KernelCallback`, `FakeVEH` — **ditunda** (WIP di branch `wip/m8-execution-methods`, lihat `docs/M8-NOTES.md`) | Integration test eksekusi baru |
-| M9 | Fitur ManualMap tambahan: section mapping, loader lock, shift image, clean data directories, TLS loader-owned, SEH x86 | Integration test ManualMap lanjutan |
+| M9 | Fitur ManualMap tambahan: section mapping, loader lock, shift image, clean data directories, TLS loader-owned, SEH x86 — **rencana di `docs/M9-PLAN.md`** | Integration test ManualMap lanjutan |
 
 ---
 
