@@ -1,0 +1,243 @@
+// M6 hardening test: acceptance criteria 4, 5 and 8.
+//
+//   * stress: repeated ManualMap/inject into this process (count via argv[1],
+//     default 100) with handle-count leak check.
+//   * failure paths: empty image, non-DLL image, pid 0 / nonexistent pid,
+//     truncated/mutated PE inputs must fail cleanly (no crash).
+//   * RWX residue: after a successful ManualMap, scan the mapped image pages
+//     and assert none is PAGE_EXECUTE_READWRITE / PAGE_EXECUTE_WRITECOPY.
+//
+// Run: vein_hardening_test [stress|failures|rwx|all] [iterations]
+
+#include <Windows.h>
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "vein/pe/image.hpp"
+#include "vein/process/process.hpp"
+#include "vein/vein.hpp"
+
+namespace
+{
+
+int g_failures = 0;
+
+void check(bool cond, const char* what)
+{
+  if (cond)
+  {
+    std::printf("  [ok] %s\n", what);
+  }
+  else
+  {
+    std::printf("  [FAIL] %s\n", what);
+    ++g_failures;
+  }
+}
+
+auto exe_dir() -> std::filesystem::path
+{
+  wchar_t buf[MAX_PATH];
+  const DWORD len = ::GetModuleFileNameW(nullptr, buf, MAX_PATH);
+  if (len == 0)
+    return {};
+  return std::filesystem::path(buf).parent_path();
+}
+
+auto handle_count() -> DWORD
+{
+  DWORD count = 0;
+  ::GetProcessHandleCount(::GetCurrentProcess(), &count);
+  return count;
+}
+
+bool region_rwx(std::uintptr_t base, std::size_t size)
+{
+  bool found = false;
+  std::uintptr_t addr = base;
+  const std::uintptr_t end = base + size;
+  MEMORY_BASIC_INFORMATION mbi{};
+  while (addr < end)
+  {
+    if (::VirtualQuery(reinterpret_cast<const void*>(addr), &mbi, sizeof(mbi)) == 0)
+      break;
+    const DWORD prot = mbi.Protect & 0xFF;
+    if (prot == PAGE_EXECUTE_READWRITE || prot == PAGE_EXECUTE_WRITECOPY)
+      found = true;
+    const std::uintptr_t next = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    if (next <= addr)
+      break;
+    addr = next;
+  }
+  return found;
+}
+
+}  // namespace
+
+void test_stress(vein::Process& self, int iterations)
+{
+  std::printf("[stress] ManualMap x%d into self\n", iterations);
+  const auto path = exe_dir() / "vein_fixture_native.dll";
+  auto img = vein::Image::load_file(path);
+  if (!img)
+  {
+    check(false, "fixture image loads");
+    return;
+  }
+
+  const DWORD handles_before = handle_count();
+  int ok_count = 0;
+  for (int i = 0; i < iterations; ++i)
+  {
+    auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
+                            vein::ExecutionType::NtCreateThreadEx);
+    if (!res)
+    {
+      std::printf("    iter %d FAILED: %s\n", i, res.error().message.c_str());
+      break;
+    }
+    ++ok_count;
+    const std::uintptr_t base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
+    if (base != 0)
+      ::VirtualFree(reinterpret_cast<void*>(base), 0, MEM_RELEASE);
+  }
+  check(ok_count == iterations, "stress iterations all succeeded");
+  const DWORD handles_after = handle_count();
+  std::printf("    handles before=%lu after=%lu\n", handles_before, handles_after);
+  check(handles_after <= handles_before + 4, "no handle leak beyond transient noise");
+}
+
+void test_failures(vein::Process& self)
+{
+  std::printf("[failures] invalid inputs fail cleanly\n");
+  const auto path = exe_dir() / "vein_fixture_native.dll";
+  auto img = vein::Image::load_file(path);
+  check(img.success(), "fixture image loads");
+  if (!img)
+    return;
+
+  // pid 0 (host-side validation, no target access).
+  {
+    auto res = vein::inject(0u, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
+    check(!res.success(), "pid 0 rejected");
+  }
+  // Nonexistent pid (OpenProcess must fail, not crash).
+  {
+    auto res = vein::inject(0x7FFFFFFFu, img.value(), vein::InjectionType::ManualMap,
+                            vein::ExecutionType::NtCreateThreadEx);
+    check(!res.success(), "nonexistent pid rejected");
+  }
+  // Empty / default-constructed image.
+  {
+    const vein::Image empty;
+    auto res = vein::inject(self, empty, vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
+    check(!res.success() && res.error().code == vein::ErrorCode::InvalidImage, "empty image rejected");
+  }
+  // Non-DLL image: the test exe itself (an EXE) must be rejected.
+  {
+    const auto exe_path = exe_dir() / "vein_hardening_test.exe";
+    auto exe = vein::Image::load_file(exe_path);
+    check(exe.success(), "exe image loads for parse");
+    if (exe)
+    {
+      auto res = vein::inject(self, exe.value(), vein::InjectionType::ManualMap,
+                              vein::ExecutionType::NtCreateThreadEx);
+      check(!res.success() && res.error().code == vein::ErrorCode::InvalidImage, "non-DLL (EXE) image rejected");
+    }
+  }
+  // Mutated/truncated PE inputs: parse must fail, never crash.
+  // NOTE: a truncation to `size/2` may still parse if all headers/sections
+  // fit in the kept prefix; only depths that cut into the headers or the
+  // section table are guaranteed rejections, so those are asserted.
+  {
+    const auto bytes = img.value().bytes();
+    bool all_rejected = true;
+    // Truncations cutting into the DOS/NT headers and section table.
+    for (const std::size_t cut : {std::size_t{2}, std::size_t{64}, std::size_t{0x200}})
+    {
+      if (cut >= bytes.size())
+        continue;
+      auto bad = vein::Image::from_memory(bytes.first(cut));
+      if (bad.success())
+      {
+        std::printf("    truncation to %zu bytes unexpectedly accepted\n", cut);
+        all_rejected = false;
+      }
+    }
+    // Corrupted MZ magic.
+    {
+      std::vector<std::uint8_t> mut(bytes.begin(), bytes.end());
+      mut[0] = 'X';
+      if (vein::Image::from_memory(mut).success())
+        all_rejected = false;
+    }
+    // Corrupted PE signature (e_lfanew at 0x3C).
+    {
+      std::vector<std::uint8_t> mut(bytes.begin(), bytes.end());
+      const std::uint32_t e_lfanew = *reinterpret_cast<const std::uint32_t*>(mut.data() + 0x3C);
+      if (e_lfanew + 4 <= mut.size())
+      {
+        mut[e_lfanew] = 'X';
+        if (vein::Image::from_memory(mut).success())
+          all_rejected = false;
+      }
+    }
+    check(all_rejected, "truncated/corrupted PE inputs rejected");
+  }
+}
+
+void test_rwx_residue(vein::Process& self)
+{
+  std::printf("[rwx] no RWX residue after ManualMap\n");
+  const auto path = exe_dir() / "vein_fixture_native.dll";
+  auto img = vein::Image::load_file(path);
+  check(img.success(), "fixture image loads");
+  if (!img)
+    return;
+
+  auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
+  check(res.success(), "ManualMap succeeds");
+  if (!res)
+    return;
+
+  const std::uintptr_t base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
+  const std::size_t size = static_cast<std::size_t>(img.value().size_of_image());
+  check(base != 0 && size != 0 && !region_rwx(base, size), "mapped image has no RWX pages");
+  if (base != 0)
+    ::VirtualFree(reinterpret_cast<void*>(base), 0, MEM_RELEASE);
+}
+
+int main(int argc, char** argv)
+{
+  const std::string only = argc > 1 ? argv[1] : "all";
+  int iterations = 100;
+  if (argc > 2)
+  {
+    const int parsed = std::atoi(argv[2]);
+    if (parsed > 0)
+      iterations = parsed;
+  }
+
+  auto self = vein::Process::open(::GetCurrentProcessId());
+  if (!self)
+  {
+    std::printf("FAIL: self process open failed\n");
+    return 1;
+  }
+
+  if (only == "stress" || only == "all")
+    test_stress(self.value(), iterations);
+  if (only == "failures" || only == "all")
+    test_failures(self.value());
+  if (only == "rwx" || only == "all")
+    test_rwx_residue(self.value());
+
+  std::printf(g_failures == 0 ? "hardening_test: PASS\n" : "hardening_test: FAIL (%d)\n", g_failures);
+  return g_failures == 0 ? 0 : 1;
+}

@@ -95,6 +95,14 @@ if(VEIN_BUILD_TESTS)
   target_link_libraries(vein_manual_map_test PRIVATE vein)
   add_test(NAME vein_manual_map_test COMMAND vein_manual_map_test)
 
+  add_executable(vein_hardening_test tests/hardening_test.cpp)
+  target_compile_definitions(vein_hardening_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  if(MSVC)
+    target_compile_options(vein_hardening_test PRIVATE /W4 /permissive- /EHsc)
+  endif()
+  target_link_libraries(vein_hardening_test PRIVATE vein)
+  add_test(NAME vein_hardening_test COMMAND vein_hardening_test)
+
   # Fixture DLLs (native + cross-arch) + dependency wiring for the test above.
   add_subdirectory(tests/fixtures)
 

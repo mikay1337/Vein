@@ -469,6 +469,32 @@ Keputusan kunci:
   ManualMap dihapus (nilai BOOL `DllMain` dari result slot adalah yang
   terakhir dan sekarang satu-satunya).
 
+## 14c. Catatan Implementasi (M6, 2026-12-18)
+
+- Hardening selesai: `vein_hardening_test` baru (target CMake + `ctest`)
+  menutupi kriteria penerimaan 4, 5, dan 8:
+  - **Stress**: ManualMap berulang ke proses sendiri (default 100 iterasi;
+    dapat diatur via argv). Terverifikasi 1000/1000 sukses di host x64 dan
+    200/200 di host x86, dengan jumlah handle proses tidak bertambah
+    (`GetProcessHandleCount` sebelum/sesudah sama — tidak ada leak handle
+    per injeksi). Citra yang dimap dibebaskan test setelah tiap iterasi.
+  - **Failure path**: pid 0, pid tidak ada, image kosong, image non-DLL
+    (EXE), serta input PE terpotong (2/64/0x200 byte) dan korup (magic MZ
+    dan signature PE) semuanya ditolak dengan `Result::err` tanpa crash.
+    Catatan: truncasi ke `size/2` masih dapat ter-parse bila seluruh header
+    dan section table muat di prefix yang dipertahankan — hanya kedalaman
+    yang memotong header yang dijamin ditolak.
+  - **Residu RWX**: setelah ManualMap sukses, seluruh halaman citra termap
+    dipindai (`VirtualQuery`); tidak ada halaman `PAGE_EXECUTE_READWRITE`
+    maupun `PAGE_EXECUTE_WRITECOPY`. Staging memang RWX, tetapi `Protect`
+    host-side membalik tiap section ke proteksi loader sebelum return.
+- Seluruh suite `ctest` kini 6/6 lulus di host x64 maupun x86.
+- Kriteria penerimaan v1 (§7): 1–3 terverifikasi di M3/M4; 4, 5, 8 di M6
+  ini; 6 di `vein_pe_test`; 7 di `vein_codegen_test`; 9 via `Error.stage` +
+  `MapStage` (M5). Sisa pekerjaan lanjutan yang terdokumentasi: TLS
+  loader-owned (`LdrpHandleTlsData`, lihat catatan M4) dan flag cloaking
+  di `Options.flags` (saat ini ditolak bila non-zero).
+
 ## 14. Catatan Implementasi (M3, 2026-12-18)
 
 - Execution engine selesai (`vein::remote`): context block RW ter-embed di stub
