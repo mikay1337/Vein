@@ -1,6 +1,6 @@
 # PRD — Vein
 
-**Status:** v1 selesai (M0–M6); ekstensi post-v1 FR-12 s.d. FR-14 direncanakan (M7–M9)
+**Status:** v1 selesai (M0–M6); M7 selesai; M8 ditunda (`docs/M8-NOTES.md`); M9 direncanakan
 **Branch:** `dev`
 **Tanggal:** 2026-12-18
 **Referensi:** kode legacy `Injector/` (branch `main`)
@@ -472,7 +472,7 @@ Keputusan kunci:
 | M5 | Facade publik, options, dokumentasi | API `vein::inject` stabil |
 | M6 | Hardening: stress test, failure-path test, dokumentasi akhir | Kriteria penerimaan terpenuhi |
 | M7 | Metode injeksi loader: `LoadLibraryExW` (flag), `LdrLoadDll`; internal `LdrpLoadDll`/`LdrpLoadDllInternal` ter-gate | Integration test loader |
-| M8 | Metode eksekusi tambahan: `QueueUserAPC`, `SetWindowsHookEx`, `KernelCallback`, `FakeVEH` | Integration test eksekusi baru |
+| M8 | Metode eksekusi tambahan: `QueueUserAPC`, `SetWindowsHookEx`, `KernelCallback`, `FakeVEH` — **ditunda** (WIP di branch `wip/m8-execution-methods`, lihat `docs/M8-NOTES.md`) | Integration test eksekusi baru |
 | M9 | Fitur ManualMap tambahan: section mapping, loader lock, shift image, clean data directories, TLS loader-owned, SEH x86 | Integration test ManualMap lanjutan |
 
 ---
@@ -520,6 +520,13 @@ Keputusan kunci:
   Audit timeout M7 juga memperbaiki hole pre-existing: jalur gagal
   `Timeout` pada LoadLibraryX/ManualMap kini men-leak path buffer/image/
   slot alih-alih free di bawah thread yang masih berjalan.
+- **Status M8 (ditunda):** WIP `QueueUserAPC`/`SetWindowsHookEx` disimpan
+  di branch `wip/m8-execution-methods` (commit `59d3c82`) dan **tidak**
+  di-merge ke `dev`. Temuan utama: thread worker ntdll (`WrQueue`) alertable
+  tetapi `LoadLibraryW` di dalam APC gagal `ERROR_INVALID_PARAMETER (87)`;
+  auto-selection via `wait_reason` hanya heuristik, `Options::execution_thread_id`
+  disiapkan sebagai jalur eksplisit. `KernelCallback`/`FakeVEH` tetap
+  `Unsupported`. Detail dan checklist lanjutan: `docs/M8-NOTES.md`.
 
 ## 12. Catatan Implementasi (M1, 2026-12-18)
 
