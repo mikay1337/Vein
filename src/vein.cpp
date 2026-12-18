@@ -1,6 +1,7 @@
 #include <vein/vein.hpp>
 
 #include "injection_host.hpp"
+#include "vein/process/memory.hpp"
 #include "vein/remote/engine.hpp"
 
 namespace vein
@@ -29,6 +30,16 @@ auto inject(Process& process, const Image& image, InjectionType method, Executio
                                         "unknown Options.load_flags bits set (not a LOAD_LIBRARY_* flag)");
   if (options.timeout.count() < 0)
     return Result<InjectionResult>::err(ErrorCode::InvalidArgument, "Options.timeout must be non-negative");
+  if (options.image_shift != 0)
+  {
+    constexpr std::uint64_t kAllocGranularity = 0x10000ull;
+    constexpr std::uint64_t kMaxImageShift = 16ull << 20;  // 16 MiB
+    const std::uint64_t rounded = (static_cast<std::uint64_t>(options.image_shift) + kAllocGranularity - 1) &
+                                  ~(kAllocGranularity - 1);
+    if (rounded > kMaxImageShift)
+      return Result<InjectionResult>::err(ErrorCode::InvalidArgument,
+                                          "Options.image_shift too large (max 16 MiB after 64 KiB rounding)");
+  }
 
   if (image_arch == Arch::Unknown)
     return Result<InjectionResult>::err(ErrorCode::InvalidImage, "image arch unknown");
@@ -73,6 +84,16 @@ auto inject(Process& process, const Image& image, InjectionType method, Executio
     default:
       return Result<InjectionResult>::err(ErrorCode::InvalidArgument, "unknown InjectionType");
   }
+}
+
+auto release_image(Process& process, const InjectionResult& result) -> Result<void>
+{
+  if (result.remote_alloc_base == 0)
+    return Result<void>::err(ErrorCode::InvalidArgument, "result owns no remote allocation");
+  RemoteMemory mem(process);
+  if (result.remote_alloc_kind == RemoteAllocKind::SectionView)
+    return mem.unmap_view(result.remote_alloc_base);
+  return mem.free(result.remote_alloc_base);
 }
 
 }  // namespace vein

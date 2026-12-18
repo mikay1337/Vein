@@ -47,6 +47,17 @@ enum class ExecutionType : std::uint8_t
   ThreadHijack = 1,
 };
 
+// How the ManualMap image was placed in the target. SectionView images are
+// backed by a SEC_IMAGE section view and must be released with
+// NtUnmapViewOfSection (vein::release_image does this automatically);
+// PrivateAllocation images are NtAllocateVirtualMemory regions released with
+// NtFreeVirtualMemory.
+enum class RemoteAllocKind : std::uint8_t
+{
+  PrivateAllocation = 0,
+  SectionView = 1,
+};
+
 // On success: union of the per-method outputs. `image_base_or_module` is
 // the mapped base (ManualMap) or the HMODULE returned by LoadLibraryW
 // (LoadLibraryX). `module_result` is DllMain's raw BOOL return (ManualMap)
@@ -68,7 +79,18 @@ struct InjectionResult
   bool timed_out{false};
   std::uintptr_t remote_alloc_base{0};
   std::size_t remote_alloc_size{0};
+  // Appended in M9: allocation kind for ManualMap results (LoadLibraryX and
+  // loader variants report PrivateAllocation diagnostics for their freed
+  // path/slot buffers). `image_base_or_module` may be remote_alloc_base +
+  // image_shift for shifted images.
+  RemoteAllocKind remote_alloc_kind{RemoteAllocKind::PrivateAllocation};
 };
+
+// Releases the ManualMap image described by `result` (NtUnmapViewOfSection
+// for SectionView, NtFreeVirtualMemory for PrivateAllocation at
+// remote_alloc_base). Only call for a successful ManualMap result that has
+// not already been released; LoadLibraryX/loader results own no live image.
+Result<void> release_image(Process& process, const InjectionResult& result);
 
 Result<InjectionResult> inject(std::uint32_t pid,
                                const Image& image,

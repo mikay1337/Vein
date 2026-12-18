@@ -7,3 +7,4 @@ EXPORTS
     tls_cb_ran_value
     thread_local_value
     self_addr_value
+    seh_probe_value

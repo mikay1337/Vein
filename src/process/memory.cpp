@@ -150,4 +150,57 @@ auto RemoteMemory::free(std::uintptr_t address) const -> Result<void>
   return Result<void>::ok();
 }
 
+auto RemoteMemory::map_view(HANDLE section, std::size_t expected_size, std::uint32_t protect) const
+    -> Result<std::uintptr_t>
+{
+  if (section == nullptr || section == INVALID_HANDLE_VALUE)
+    return Result<std::uintptr_t>::err(ErrorCode::InvalidArgument, "invalid section handle");
+
+  const auto& ntdll = nt::get_ntdll();
+  if (!ntdll.valid() || ntdll.map_view_of_section == nullptr)
+    return Result<std::uintptr_t>::err(ErrorCode::InternalError, "NtMapViewOfSection unavailable");
+
+  // For image sections ViewSize must be 0 (kernel maps the whole image) or
+  // exactly SizeOfImage; pass 0 and validate the returned size.
+  void* base = nullptr;
+  SIZE_T view_size = 0;
+  constexpr ULONG kViewShare = 1;  // SECTION_INHERIT::ViewShare
+  const nt::NtStatus status = ntdll.map_view_of_section(section, process_, &base, 0, 0, nullptr, &view_size,
+                                                         kViewShare, 0, protect);
+  if (!nt::nt_success(status))
+    return Result<std::uintptr_t>::err(nt::make_nt_error("NtMapViewOfSection failed", status));
+
+  const auto mapped = reinterpret_cast<std::uintptr_t>(base);
+  auto rollback = [&]() {
+    if (ntdll.unmap_view_of_section != nullptr)
+      (void)ntdll.unmap_view_of_section(process_, base);
+  };
+  if (view_size < expected_size)
+  {
+    rollback();
+    return Result<std::uintptr_t>::err(
+        ErrorCode::RemoteError, "NtMapViewOfSection returned a view smaller than SizeOfImage");
+  }
+  if (!fits_target_pointer(mapped) || (requires_low_addresses() && !fits_low_range(mapped)))
+  {
+    rollback();
+    return Result<std::uintptr_t>::err(ErrorCode::RemoteAddressOutOfRange,
+                                       "mapped view base is outside the addressable target range");
+  }
+  return Result<std::uintptr_t>::ok(mapped);
+}
+
+auto RemoteMemory::unmap_view(std::uintptr_t base) const -> Result<void>
+{
+  if (base == 0)
+    return Result<void>::err(ErrorCode::InvalidArgument, "cannot unmap a null view");
+  const auto& ntdll = nt::get_ntdll();
+  if (!ntdll.valid() || ntdll.unmap_view_of_section == nullptr)
+    return Result<void>::err(ErrorCode::InternalError, "NtUnmapViewOfSection unavailable");
+  const nt::NtStatus status = ntdll.unmap_view_of_section(process_, reinterpret_cast<void*>(base));
+  if (!nt::nt_success(status))
+    return Result<void>::err(nt::make_nt_error("NtUnmapViewOfSection failed", status));
+  return Result<void>::ok();
+}
+
 }  // namespace vein

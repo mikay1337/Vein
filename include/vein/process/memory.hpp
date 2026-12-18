@@ -34,6 +34,13 @@ class RemoteMemory
   auto protect(std::uintptr_t address, std::size_t size, std::uint32_t new_protect) const -> Result<std::uint32_t>;
   auto free(std::uintptr_t address) const -> Result<void>;
 
+  // Maps a section (e.g. a SEC_IMAGE section created from the DLL file) into
+  // the target process. expected_size is validated against the view size the
+  // kernel reports. Returns the view base address; release with unmap_view.
+  auto map_view(HANDLE section, std::size_t expected_size, std::uint32_t protect) const
+      -> Result<std::uintptr_t>;
+  auto unmap_view(std::uintptr_t base) const -> Result<void>;
+
   [[nodiscard]] auto handle() const noexcept -> HANDLE { return process_; }
   [[nodiscard]] auto target_arch() const noexcept -> Arch { return target_arch_; }
   // True when remote addresses must stay below 4 GiB: target is x86, or the

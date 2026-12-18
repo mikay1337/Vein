@@ -39,6 +39,12 @@ enum class MapStage : std::uint32_t
   Protect = 7,   // per-section NtProtectVirtualMemory + header RO
   DllMain = 8,   // DLL_PROCESS_ATTACH
   Done = 9,      // success
+  // M9 append-only stages (FR-14). These are labels, not a numeric pipeline
+  // order; old numeric values 0-9 are unchanged.
+  SectionMap = 10, // host: SEC_IMAGE section view mapping (fallback copy)
+  LoaderLock = 11, // in-target loader lock held across Imports/TLS/DllMain
+  LoaderTls = 12,  // loader-owned TLS (exact-build gated)
+  Cleanup = 13,    // post-DllMain header clean / final protection
 };
 
 struct Error

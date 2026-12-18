@@ -27,6 +27,11 @@ struct Ntdll
   using NtCreateThreadExFn = NtStatus(__stdcall*)(PHANDLE, ACCESS_MASK, PVOID, HANDLE, PVOID, PVOID, ULONG,
                                                   SIZE_T, SIZE_T, SIZE_T, PVOID);
   using NtOpenProcessFn = NtStatus(__stdcall*)(PHANDLE, ACCESS_MASK, void*);  // POBJECT_ATTRIBUTES*
+  using NtCreateSectionFn = NtStatus(__stdcall*)(PHANDLE, ACCESS_MASK, void*, PLARGE_INTEGER, ULONG, ULONG,
+                                                 HANDLE);
+  using NtMapViewOfSectionFn = NtStatus(__stdcall*)(HANDLE, HANDLE, PVOID*, ULONG_PTR, SIZE_T, PLARGE_INTEGER,
+                                                   PSIZE_T, ULONG, ULONG, ULONG);
+  using NtUnmapViewOfSectionFn = NtStatus(__stdcall*)(HANDLE, PVOID);
 
   HMODULE module{nullptr};
 
@@ -38,6 +43,9 @@ struct Ntdll
   NtFreeVirtualMemoryFn free_virtual_memory{nullptr};
   NtCreateThreadExFn create_thread_ex{nullptr};
   NtOpenProcessFn open_process{nullptr};
+  NtCreateSectionFn create_section{nullptr};
+  NtMapViewOfSectionFn map_view_of_section{nullptr};
+  NtUnmapViewOfSectionFn unmap_view_of_section{nullptr};
 
   bool valid() const noexcept { return module != nullptr; }
 };

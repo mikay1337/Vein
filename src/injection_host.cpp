@@ -74,18 +74,6 @@ auto rva_to_offset(const Image& image, std::uint32_t rva) -> std::uint64_t
   return static_cast<std::uint64_t>(rva);  // headers region
 }
 
-// RVA -> offset in the MAPPED image buffer used by prepare_mapped_image.
-// The buffer handed to it is a SizeOfImage-sized mapped copy (headers at 0,
-// section raw data at each section's VirtualAddress -- see the staging
-// writes in inject_manual_map), so RVA == offset here. Using file offsets
-// against this buffer patched the wrong bytes remotely (e.g. TLS directory
-// normalization never reached base+tls_rva, breaking the in-target walk).
-auto rva_to_mapped_offset(const Image& image, std::uint32_t rva) -> std::uint64_t
-{
-  (void)image;
-  return static_cast<std::uint64_t>(rva);
-}
-
 template <class T>
 auto read_at(const Image& image, std::uint64_t offset) -> T
 {
@@ -95,23 +83,19 @@ auto read_at(const Image& image, std::uint64_t offset) -> T
   return value;
 }
 
-template <class T>
-auto write_at(std::vector<std::uint8_t>& buffer, std::uint64_t offset, const T& value) -> bool
-{
-  if (offset + sizeof(T) > buffer.size())
-    return false;
-  std::memcpy(buffer.data() + offset, &value, sizeof(T));
-  return true;
-}
-
-// Applies the host-side stages to a local image buffer: relocations,
-// security cookie, TLS/delay-import VA normalization. `map_base` is the
-// remote allocation the buffer will be written to.
-auto prepare_mapped_image(const Image& image, std::uint64_t map_base, std::vector<std::uint8_t>& buffer,
+// Applies the host-side stages to a mapped image: base relocations, security
+// cookie, TLS/delay-import VA normalization. Source values are always read
+// from the file image (`image`); patches are written through `write_rva`,
+// which is either a local mapped-image buffer (copy path) or RemoteMemory
+// against a mapped view/private allocation (section-view path), so the same
+// code works for both sinks without rewriting the whole image on the view
+// path. `image_base` is the final in-target image base (map base + shift).
+template <class WriteRva>
+auto prepare_mapped_image(const Image& image, std::uint64_t image_base, WriteRva&& write_rva,
                           std::uint64_t& cookie_va_out) -> Result<void>
 {
   const std::uint64_t preferred = image.image_base();
-  const std::int64_t delta = static_cast<std::int64_t>(map_base) - static_cast<std::int64_t>(preferred);
+  const std::int64_t delta = static_cast<std::int64_t>(image_base) - static_cast<std::int64_t>(preferred);
   cookie_va_out = 0;
 
   // --- Relocations (DIR64 x64 / HIGHLOW x86) ---
@@ -136,20 +120,19 @@ auto prepare_mapped_image(const Image& image, std::uint64_t map_base, std::vecto
         const std::uint16_t off = static_cast<std::uint16_t>(entry & 0xFFF);
         const std::uint64_t patch_rva = static_cast<std::uint64_t>(page_rva) + off;
         const std::uint64_t patch_off = rva_to_offset(image, static_cast<std::uint32_t>(patch_rva));
-        const std::uint64_t mapped_patch_off = rva_to_mapped_offset(image, static_cast<std::uint32_t>(patch_rva));
         if (image.arch() == Arch::X64 && type == 10)  // DIR64
         {
           auto value = read_at<std::uint64_t>(image, patch_off);
           value = static_cast<std::uint64_t>(static_cast<std::int64_t>(value) + delta);
-          if (!write_at(buffer, mapped_patch_off, value))
-            return Result<void>::err(ErrorCode::InvalidImage, "relocation patch out of range");
+          if (auto wr = write_rva(patch_rva, &value, sizeof(value)); !wr)
+            return wr;
         }
         else if (image.arch() == Arch::X86 && type == 3)  // HIGHLOW
         {
           auto value = read_at<std::uint32_t>(image, patch_off);
           value = static_cast<std::uint32_t>(static_cast<std::int64_t>(value) + delta);
-          if (!write_at(buffer, mapped_patch_off, value))
-            return Result<void>::err(ErrorCode::InvalidImage, "relocation patch out of range");
+          if (auto wr = write_rva(patch_rva, &value, sizeof(value)); !wr)
+            return wr;
         }
       }
       cursor += block_size;
@@ -158,12 +141,11 @@ auto prepare_mapped_image(const Image& image, std::uint64_t map_base, std::vecto
       return Result<void>::err(ErrorCode::InvalidImage, "malformed base relocation directory");
   }
 
-  // --- Security cookie (local buffer, realigned value) ---
+  // --- Security cookie (realigned value + mapped VA in load config) ---
   const auto load_cfg_dir = image.directory(10);
   if (load_cfg_dir.valid())
   {
     const std::uint64_t lc_off = rva_to_offset(image, load_cfg_dir.rva);
-    const std::uint64_t lc_mapped_off = rva_to_mapped_offset(image, load_cfg_dir.rva);
     if (image.arch() == Arch::X64)
     {
       const auto cookie_field = read_at<std::uint64_t>(image, lc_off + 88);
@@ -171,17 +153,17 @@ auto prepare_mapped_image(const Image& image, std::uint64_t map_base, std::vecto
       {
         const std::uint64_t va = cookie_field + static_cast<std::uint64_t>(delta);
         cookie_va_out = va;
-        const std::uint64_t cookie_off = rva_to_mapped_offset(image, static_cast<std::uint32_t>(va - map_base));
         // Tick-seeded xorshift (same scheme for both widths; value differs).
         std::uint64_t seed = static_cast<std::uint64_t>(::GetTickCount64()) ^ va ^ 0x9E3779B97F4A7C15ull;
         seed ^= seed << 13;
         seed ^= seed >> 7;
         seed ^= seed << 17;
         seed &= ~0xFFFFull;
-        if (!write_at(buffer, cookie_off, seed))
+        if (auto wr = write_rva(va - image_base, &seed, sizeof(seed)); !wr)
           return Result<void>::err(ErrorCode::InvalidImage, "security cookie out of range");
         // Store the mapped VA in the load-config copy (loader semantics).
-        (void)write_at(buffer, lc_mapped_off + 88, va);
+        if (auto wr = write_rva(load_cfg_dir.rva + 88, &va, sizeof(va)); !wr)
+          return wr;
       }
     }
     else if (image.arch() == Arch::X86)
@@ -189,17 +171,17 @@ auto prepare_mapped_image(const Image& image, std::uint64_t map_base, std::vecto
       const auto cookie_field = read_at<std::uint32_t>(image, lc_off + 60);
       if (cookie_field != 0)
       {
-        const std::uint32_t va = static_cast<std::uint32_t>(cookie_field + static_cast<std::uint64_t>(delta));
+        const auto va = static_cast<std::uint32_t>(cookie_field + static_cast<std::uint64_t>(delta));
         cookie_va_out = va;
-        const std::uint64_t cookie_off = rva_to_mapped_offset(image, va - static_cast<std::uint32_t>(map_base));
         std::uint32_t seed = static_cast<std::uint32_t>(::GetTickCount64()) ^ va ^ 0x9E3779B9u;
         seed ^= seed << 13;
         seed ^= seed >> 17;
         seed ^= seed << 5;
         seed &= ~0xFFFFu;
-        if (!write_at(buffer, cookie_off, seed))
+        if (auto wr = write_rva(static_cast<std::uint64_t>(va) - image_base, &seed, sizeof(seed)); !wr)
           return Result<void>::err(ErrorCode::InvalidImage, "security cookie out of range");
-        (void)write_at(buffer, lc_mapped_off + 60, va);
+        if (auto wr = write_rva(load_cfg_dir.rva + 60, &va, sizeof(va)); !wr)
+          return wr;
       }
     }
   }
@@ -209,9 +191,8 @@ auto prepare_mapped_image(const Image& image, std::uint64_t map_base, std::vecto
   if (delay.valid())
   {
     std::uint64_t cursor = rva_to_offset(image, delay.rva);
-    const std::uint64_t mapped_cursor = rva_to_mapped_offset(image, delay.rva);
     const std::uint64_t end = cursor + delay.size;
-    std::uint64_t mapped_at = mapped_cursor;
+    std::uint64_t mapped_rva = delay.rva;
     while (cursor + 32 <= end && cursor + 32 <= image.bytes().size())
     {
       auto attrs = read_at<std::uint32_t>(image, cursor);
@@ -220,20 +201,25 @@ auto prepare_mapped_image(const Image& image, std::uint64_t map_base, std::vecto
         break;
       if ((attrs & 1u) == 0)  // VA-based
       {
-        auto fix = [&](std::uint32_t field_off) -> bool {
+        auto fix = [&](std::uint32_t field_off) -> Result<void> {
           const auto va = read_at<std::uint32_t>(image, cursor + field_off);
           if (va == 0)
-            return true;
-          const std::uint64_t rva = static_cast<std::uint64_t>(va) - preferred;
-          return write_at(buffer, mapped_at + field_off, static_cast<std::uint32_t>(rva));
+            return Result<void>::ok();
+          const auto rva = static_cast<std::uint32_t>(static_cast<std::uint64_t>(va) - preferred);
+          return write_rva(mapped_rva + field_off, &rva, sizeof(rva));
         };
-        if (!fix(4) || !fix(12) || !fix(16))
-          return Result<void>::err(ErrorCode::InvalidImage, "delay import descriptor out of range");
+        if (auto r = fix(4); !r)
+          return r;
+        if (auto r = fix(12); !r)
+          return r;
+        if (auto r = fix(16); !r)
+          return r;
         attrs |= 1u;
-        (void)write_at(buffer, mapped_at, attrs);
+        if (auto wr = write_rva(mapped_rva, &attrs, sizeof(attrs)); !wr)
+          return wr;
       }
       cursor += 32;
-      mapped_at += 32;
+      mapped_rva += 32;
     }
   }
 
@@ -242,7 +228,6 @@ auto prepare_mapped_image(const Image& image, std::uint64_t map_base, std::vecto
   if (tls.valid())
   {
     const std::uint64_t tls_off = rva_to_offset(image, tls.rva);
-    const std::uint64_t tls_mapped_off = rva_to_mapped_offset(image, tls.rva);
     auto fix_va = [&](std::uint64_t field_off, bool is64) -> Result<void> {
       if (is64)
       {
@@ -250,7 +235,7 @@ auto prepare_mapped_image(const Image& image, std::uint64_t map_base, std::vecto
         if (va != 0)
         {
           const std::uint64_t mapped = va + static_cast<std::uint64_t>(delta);
-          if (!write_at(buffer, tls_mapped_off + field_off, mapped))
+          if (auto wr = write_rva(tls.rva + field_off, &mapped, sizeof(mapped)); !wr)
             return Result<void>::err(ErrorCode::InvalidImage, "TLS directory out of range");
         }
       }
@@ -259,8 +244,8 @@ auto prepare_mapped_image(const Image& image, std::uint64_t map_base, std::vecto
         const auto va = read_at<std::uint32_t>(image, tls_off + field_off);
         if (va != 0)
         {
-          const std::uint32_t mapped = static_cast<std::uint32_t>(va + static_cast<std::uint64_t>(delta));
-          if (!write_at(buffer, tls_mapped_off + field_off, mapped))
+          const auto mapped = static_cast<std::uint32_t>(va + static_cast<std::uint64_t>(delta));
+          if (auto wr = write_rva(tls.rva + field_off, &mapped, sizeof(mapped)); !wr)
             return Result<void>::err(ErrorCode::InvalidImage, "TLS directory out of range");
         }
       }
@@ -275,7 +260,7 @@ auto prepare_mapped_image(const Image& image, std::uint64_t map_base, std::vecto
       return r;
     // Callbacks array: each non-null entry is a preferred VA. NOTE: the
     // Relocations stage above already applied DIR64/HIGHLOW fixes to these
-    // pointers in `buffer`, so they are already mapped VAs here. Only the
+    // pointers, so they are already mapped VAs here. Only the
     // AddressOfCallBacks field itself (a raw directory VA) still needs the
     // delta; adding it to the entries again would double-apply the rebase
     // and point the callbacks into unmapped space (RIP=0 style faults).
@@ -328,6 +313,10 @@ auto map_stage_name(MapStage stage) -> const char*
     case MapStage::Protect: return "Protect";
     case MapStage::DllMain: return "DllMain";
     case MapStage::Done: return "Done";
+    case MapStage::SectionMap: return "SectionMap";
+    case MapStage::LoaderLock: return "LoaderLock";
+    case MapStage::LoaderTls: return "LoaderTls";
+    case MapStage::Cleanup: return "Cleanup";
     default: return "None";
   }
 }
@@ -345,6 +334,10 @@ auto to_map_stage(std::uint32_t stage) -> MapStage
     case 7: return MapStage::Protect;
     case 8: return MapStage::DllMain;
     case 9: return MapStage::Done;
+    case 10: return MapStage::SectionMap;
+    case 11: return MapStage::LoaderLock;
+    case 12: return MapStage::LoaderTls;
+    case 13: return MapStage::Cleanup;
     default: return MapStage::None;
   }
 }
@@ -666,7 +659,13 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     }
   }
   std::uint64_t cookie_va = 0;
-  if (auto prep = prepare_mapped_image(image, map_base, buffer, cookie_va); !prep)
+  auto write_buffer = [&buffer](std::uint64_t rva, const void* data, std::size_t size) -> Result<void> {
+    if (rva > buffer.size() || size > buffer.size() - static_cast<std::size_t>(rva))
+      return Result<void>::err(ErrorCode::InvalidImage, "mapped patch out of range");
+    std::memcpy(buffer.data() + rva, data, size);
+    return Result<void>::ok();
+  };
+  if (auto prep = prepare_mapped_image(image, map_base, write_buffer, cookie_va); !prep)
     return fail(prep.error(), MapStage::Reloc);
 
   if (auto w = mem.write(map_base, buffer.data(), buffer.size()); !w)
@@ -845,6 +844,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   result.timed_out = outcome.value().timed_out;
   result.remote_alloc_base = map_base;
   result.remote_alloc_size = static_cast<std::size_t>(size_of_image);
+  result.remote_alloc_kind = RemoteAllocKind::PrivateAllocation;
   result.module_result = static_cast<std::int64_t>(dllmain_result_value);
   return Result<InjectionResult>::ok(result);
 }

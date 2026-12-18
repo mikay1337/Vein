@@ -23,6 +23,14 @@ struct Options
   // vein.hpp). Ignored by other injection methods. Unknown bits are
   // rejected with ErrorCode::InvalidArgument.
   std::uint32_t load_flags{0};
+
+  // ManualMap: place the mapped image at alloc_base + image_shift. The value
+  // is in bytes, default 0 (disabled), rounded up to the allocation
+  // granularity (0x10000). Values above 16 MiB (after rounding) or that
+  // overflow shift + SizeOfImage are rejected with ErrorCode::InvalidArgument.
+  // Shifted images always use a private allocation (never a section view).
+  // Ignored by other injection methods.
+  std::uint32_t image_shift{0};
 };
 
 }  // namespace vein

@@ -27,6 +27,9 @@ auto get_ntdll() -> const Ntdll&
       ntdll.free_virtual_memory = resolve<Ntdll::NtFreeVirtualMemoryFn>(ntdll.module, "NtFreeVirtualMemory");
       ntdll.create_thread_ex = resolve<Ntdll::NtCreateThreadExFn>(ntdll.module, "NtCreateThreadEx");
       ntdll.open_process = resolve<Ntdll::NtOpenProcessFn>(ntdll.module, "NtOpenProcess");
+      ntdll.create_section = resolve<Ntdll::NtCreateSectionFn>(ntdll.module, "NtCreateSection");
+      ntdll.map_view_of_section = resolve<Ntdll::NtMapViewOfSectionFn>(ntdll.module, "NtMapViewOfSection");
+      ntdll.unmap_view_of_section = resolve<Ntdll::NtUnmapViewOfSectionFn>(ntdll.module, "NtUnmapViewOfSection");
     }
     return ntdll;
   }();

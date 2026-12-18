@@ -308,6 +308,55 @@ void test_manual_map_dllmain_false(vein::Process& self)
   }
 }
 
+void test_manual_map_seh(vein::Process& self)
+{
+  std::printf("[manualmap] SEH probe fixture\n");
+  const auto path = exe_dir() / "vein_fixture_native.dll";
+  auto img = vein::Image::load_file(path);
+  check(img.success(), "fixture image loads");
+  if (!img)
+    return;
+
+  // Sanity: the fixture's SEH probe works when normally loaded.
+  {
+    auto res = vein::inject(self, img.value(), vein::InjectionType::LoadLibraryX,
+                            vein::ExecutionType::NtCreateThreadEx);
+    check(res.success(), "LoadLibraryX fixture load succeeds");
+    if (res)
+    {
+      const auto mod = reinterpret_cast<HMODULE>(res.value().image_base_or_module);
+      const auto fn = reinterpret_cast<FnU32>(::GetProcAddress(mod, "seh_probe_value"));
+      check(fn != nullptr && fn() == 0x5E4A5E4Au, "seh_probe_value() == 0x5E4A5E4A (loader)");
+      ::FreeLibrary(mod);
+    }
+  }
+
+  // ManualMap: x64 uses RtlAddFunctionTable; x86 exercises frame-based SEH.
+  {
+    auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
+                            vein::ExecutionType::NtCreateThreadEx);
+    check(res.success(), "ManualMap inject succeeds");
+    if (!res)
+    {
+      if (res.error().message.size() > 0)
+        std::printf("    error: %s (code %u stage %u nt 0x%08X)\n", res.error().message.c_str(),
+                    static_cast<unsigned>(res.error().code), static_cast<unsigned>(res.error().stage),
+                    res.error().nt_status);
+      return;
+    }
+    const std::uintptr_t base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
+    const std::uint32_t seh_rva = resolve_export_rva(img.value(), "seh_probe_value");
+    check(seh_rva != 0, "export seh_probe_value RVA resolves");
+    if (seh_rva != 0)
+    {
+      const auto fn = reinterpret_cast<FnU32>(base + seh_rva);
+      check(fn() == 0x5E4A5E4Au, "seh_probe_value() == 0x5E4A5E4A (mapped)");
+    }
+    if (base != 0)
+      check(::VirtualFree(reinterpret_cast<void*>(base), 0, MEM_RELEASE) != FALSE, "mapped image freed");
+  }
+}
+
 void test_facade_option_validation(vein::Process& self)
 {
   std::printf("[facade] option validation\n");
@@ -330,6 +379,13 @@ void test_facade_option_validation(vein::Process& self)
                      bad_timeout);
   check(!res.success() && res.error().code == vein::ErrorCode::InvalidArgument,
         "negative timeout rejected with InvalidArgument");
+
+  vein::Options bad_shift{};
+  bad_shift.image_shift = (16u << 20) + 0x10000u;  // > 16 MiB after rounding
+  res = vein::inject(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx,
+                     bad_shift);
+  check(!res.success() && res.error().code == vein::ErrorCode::InvalidArgument,
+        "oversized image_shift rejected with InvalidArgument");
 }
 
 void test_cross_arch(const char* fixture_name)
@@ -436,6 +492,8 @@ int main(int argc, char** argv)
     test_manual_map_dllmain_false(self.value());
   if (only == "facade" || only.empty())
     test_facade_option_validation(self.value());
+  if (only == "seh")
+    test_manual_map_seh(self.value());
   if (only == "cross" || only.empty())
   {
 #if defined(_M_X64)

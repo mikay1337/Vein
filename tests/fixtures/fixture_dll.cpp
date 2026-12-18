@@ -66,6 +66,22 @@ extern "C" __declspec(dllexport) std::uint64_t __stdcall self_addr_value()
   return g_self_addr;
 }
 
+// M9 SEH probe: raises a private software exception and returns a tag from
+// the __except block. x64 needs the mapped image's RUNTIME_FUNCTION table
+// (RtlAddFunctionTable); x86 exercises frame-based SEH / SafeSEH dispatch.
+extern "C" __declspec(dllexport) std::uint32_t __stdcall seh_probe_value()
+{
+  __try
+  {
+    ::RaiseException(0x43210001u, 0, 0, nullptr);
+    return 0u;
+  }
+  __except (::GetExceptionCode() == 0x43210001u ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+  {
+    return 0x5E4A5E4Au;
+  }
+}
+
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
 {
   (void)reserved;
