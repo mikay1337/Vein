@@ -22,24 +22,33 @@ struct TraitsX86
   static constexpr std::size_t pointer_size = 4;
   static constexpr std::uint32_t page_size = 0x1000;
 
-  // TEB is reached through fs:[0x18]; ThreadClientId.TID == +0x24,
-  // LastErrorValue == +0x34 (x86 TEB layout).
-  static constexpr std::uint32_t teb_offset = 0x18;
+  // TEB is reached through fs:[0x18] (TEB.Self); PEB is at TEB+0x30,
+  // ThreadClientId.TID == +0x24, LastErrorValue == +0x34 (x86 TEB layout).
+  // NOTE: fs:[0x18] is Self (the TEB itself), gs:[0x30] on x64 likewise;
+  // the PEB pointer field is at +0x30 (x86) / +0x60 (x64). Reading PEB.Ldr
+  // through Self faults (TEB+0x18 == 0).
+  static constexpr std::uint32_t teb_offset = 0x30;
   static constexpr std::uint32_t teb_tid_offset = 0x24;
   static constexpr std::uint32_t teb_last_error_offset = 0x34;
+  // TEB.ThreadLocalStoragePointer is a POINTER to a heap array of
+  // PVOID[64] (the first 64 slots), pointed to from TEB+0x2C (x86) /
+  // TEB+0x58 (x64) -- verified live: the array is NOT inline in the TEB.
+  static constexpr std::uint32_t teb_tls_pointer_offset = 0x2C;
 
-  // PEB32: BeingDebugged(2), Ldr(0x0C). InMemoryOrderModuleList sits at
-  // LDR_DATA_TABLE_ENTRY +0x14 (Flink at +0x14 - the entry CONTAINS the link,
-  // so entry_base = link - 0x14), BaseDllName at +0x2C, DllBase at +0x18.
+  // PEB32: Ldr(0x0C); PEB_LDR_DATA.InMemoryOrderModuleList at +0x14.
+  // LDR_DATA_TABLE_ENTRY32: InLoadOrderLinks(0), InMemoryOrderLinks(0x08),
+  // InInitializationOrderLinks(0x10), DllBase(0x18), EntryPoint(0x1C),
+  // SizeOfImage(0x20), FullDllName(0x24), BaseDllName(0x2C).
   // Entry-relative offsets below are relative to the LIST_ENTRY pointer, i.e.
-  // BaseDllName = link + (0x2C - 0x14) = link + 0x18, DllBase = link + 0x04.
+  // BaseDllName.Length = link + (0x2C - 0x08) = link + 0x24, Buffer = +0x28,
+  // DllBase = link + (0x18 - 0x08) = link + 0x10.
   static constexpr std::uint32_t peb_ldr_offset = 0x0C;
   static constexpr std::uint32_t ldr_in_memory_order_offset = 0x14;
   static constexpr std::uint32_t ldr_entry_flink_offset = 0x00;
   static constexpr std::uint32_t ldr_entry_back_link_offset = 0x04;
-  static constexpr std::uint32_t ldr_entry_base_dll_name_offset = 0x18;  // link-relative Length
-  static constexpr std::uint32_t ldr_entry_base_dll_name_buffer_offset = 0x1C;  // link-relative Buffer
-  static constexpr std::uint32_t ldr_entry_dll_base_offset = 0x04;  // link-relative
+  static constexpr std::uint32_t ldr_entry_base_dll_name_offset = 0x24;  // link-relative Length
+  static constexpr std::uint32_t ldr_entry_base_dll_name_buffer_offset = 0x28;  // link-relative Buffer
+  static constexpr std::uint32_t ldr_entry_dll_base_offset = 0x10;  // link-relative
 
   using Ptr = std::uint32_t;
 
@@ -69,24 +78,31 @@ struct TraitsX64
   static constexpr std::size_t pointer_size = 8;
   static constexpr std::uint32_t page_size = 0x1000;
 
-  // TEB is reached through gs:[0x30]; ThreadClientId.TID == +0x48,
-  // LastErrorValue == +0x68 (x64 TEB layout).
-  static constexpr std::uint32_t teb_offset = 0x30;
+  // TEB is reached through gs:[0x30] (TEB.Self); PEB is at TEB+0x60,
+  // ThreadClientId.TID == +0x48, LastErrorValue == +0x68 (x64 TEB layout).
+  // NOTE: gs:[0x30] is Self (the TEB itself), not the PEB.
+  static constexpr std::uint32_t teb_offset = 0x60;
   static constexpr std::uint32_t teb_tid_offset = 0x48;
   static constexpr std::uint32_t teb_last_error_offset = 0x68;
+  // TEB.ThreadLocalStoragePointer is a POINTER to a heap array of
+  // PVOID[64] (the first 64 slots), pointed to from TEB+0x2C (x86) /
+  // TEB+0x58 (x64) -- verified live: the array is NOT inline in the TEB.
+  static constexpr std::uint32_t teb_tls_pointer_offset = 0x58;
 
-  // PEB64: BeingDebugged(2), Ldr(0x18). InMemoryOrderModuleList at
-  // LDR_DATA_TABLE_ENTRY +0x20 (Flink at +0x20), BaseDllName at +0x58,
-  // DllBase at +0x30. Entry-relative offsets below are LINK-relative:
-  // BaseDllName.Length = link + (0x58 - 0x20) = link + 0x38, Buffer = +0x40,
-  // DllBase = link + (0x30 - 0x20) = link + 0x10.
+  // PEB64: Ldr(0x18); PEB_LDR_DATA.InMemoryOrderModuleList at +0x20.
+  // LDR_DATA_TABLE_ENTRY64 (entry-relative): InMemoryOrderLinks at +0x10,
+  // DllBase at +0x30, FullDllName at +0x48, BaseDllName at +0x58.
+  // Link-relative: BaseDllName.Length = link + (0x58 - 0x10) = link + 0x48,
+  // Buffer = +0x50, DllBase = link + (0x30 - 0x10) = link + 0x20.
+  // (The previous 0x38/0x40/0x10 values read FullDllName -- verified against
+  // live entries: kernel32 base at link+0x20, "KERNEL32.DLL" at link+0x48/+0x50.)
   static constexpr std::uint32_t peb_ldr_offset = 0x18;
   static constexpr std::uint32_t ldr_in_memory_order_offset = 0x20;
   static constexpr std::uint32_t ldr_entry_flink_offset = 0x00;
   static constexpr std::uint32_t ldr_entry_back_link_offset = 0x08;
-  static constexpr std::uint32_t ldr_entry_base_dll_name_offset = 0x38;  // link-relative Length
-  static constexpr std::uint32_t ldr_entry_base_dll_name_buffer_offset = 0x40;  // link-relative Buffer
-  static constexpr std::uint32_t ldr_entry_dll_base_offset = 0x10;  // link-relative
+  static constexpr std::uint32_t ldr_entry_base_dll_name_offset = 0x48;  // link-relative Length
+  static constexpr std::uint32_t ldr_entry_base_dll_name_buffer_offset = 0x50;  // link-relative Buffer
+  static constexpr std::uint32_t ldr_entry_dll_base_offset = 0x20;  // link-relative
 
   using Ptr = std::uint64_t;
 

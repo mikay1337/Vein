@@ -411,6 +411,38 @@ Keputusan kunci:
 - Koreksi risiko M2: offset LDR link-relative, offset export-directory yang benar,
   scale array (shift, bukan byte count), dan alokasi register x86 bebas REX (r8+ dilarang).
 
+## 14a. Catatan Implementasi (M4, 2026-12-18)
+
+- Injeksi selesai di kedua arch: `LoadLibraryX` dan `ManualMap` penuh
+  (reloc DIR64/HIGHLOW, security cookie, import + delay-import walk, exception
+  x64 `RtlAddFunctionTable`, TLS manual per-thread, `DllMain` dengan BOOL
+  readback) via `vein::inject` + `RemoteExecutor::execute_injection`.
+- Host-side staging membangun citra termap (*mapped image*, header di 0,
+  section raw di VirtualAddress); semua pencarian memakai koordinat identitas
+  `rva_to_mapped_offset`. Stub ManualMap mempertahankan IAT/TLS writable;
+  `Protect` per-section dijalankan host setelah stub sukses.
+- TLS: stub menginstal blok hanya di slot thread injeksi, menjalankan
+  callback + `DllMain`, lalu membersihkan slot dan `HeapFree` sebelum return
+  (slot yang tertinggal membuat loader membebaskan blok dua kali ->
+  `0xC0000374`). Keterbatasan yang sama seperti legacy: TLS citra termap
+  hanya dijamin selama injeksi itu sendiri. Jalur loader-owned
+  (`LdrpHandleTlsData`) ditunda sebagai hardening lanjutan (butuh entry
+  ter-link ke loader list, RVA exact-build, tidak menjalankan callback).
+- Bug x86 yang diperbaiki selama M4:
+  - Frame x86 `FindModuleByName`/`FindExport` menimpa callee-saved regs
+    ter-push (`[ebp-4/-8]` = saved ebx/esi) dengan local -> locals digeser
+    mulai `ebp-0x10`. Gejala: `ebx` berubah menjadi panjang nama modul.
+  - `resolve_export` x86 ManualMap memakai `FindExport` mentah padahal
+    `HeapAlloc`/`HeapFree` kernel32 x86 ter-forward ke NTDLL; `call`
+    melompat ke string forwarder. Diganti `GetProcAddressModule` (sama
+    seperti twin x64).
+  - Fixture test mengekspor nama undecorated via `.def` (x86 stdcall
+    `_name@N` merusak lookup `GetProcAddress("magic_value")`), dan fixture
+    dipentaskan di samping exe test (`${CMAKE_BINARY_DIR}`), bukan
+    `tests/Release`.
+- `vein_manual_map_test` (ll/mm/mmf/cross) dan seluruh suite `ctest` lulus
+  5/5 di host x64 maupun x86.
+
 ## 14. Catatan Implementasi (M3, 2026-12-18)
 
 - Execution engine selesai (`vein::remote`): context block RW ter-embed di stub

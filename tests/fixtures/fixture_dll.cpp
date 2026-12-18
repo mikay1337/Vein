@@ -1,0 +1,78 @@
+// M4 integration fixture (linked into vein_manual_map_test when any host
+// arch is selected; the matching-arch copy is also built as
+// vein_fixture_<arch>.dll by the cross-arch subdirectory below).
+//
+// Exercises: relocations (data pointer), normal imports, a TLS callback,
+// a __declspec(thread) variable, named data exports, DllMain that tags a
+// data export, and /GS security cookie (default /GS- off; build adds /GS).
+
+#include <Windows.h>
+
+#include <cstdint>
+
+namespace
+{
+
+volatile std::uint32_t g_magic_marker = 0x4D414749;  // 'MAGI' - reloc-free data
+volatile std::uint32_t g_dllmain_tag = 0;
+volatile std::uint32_t g_tls_cb_ran = 0;
+volatile std::uint64_t g_self_addr = 0;
+
+__declspec(thread) std::uint32_t g_thread_local_slot = 0xABCDEF01u;
+
+void NTAPI tls_callback(PVOID dll, DWORD reason, PVOID reserved)
+{
+  (void)dll;
+  (void)reserved;
+  if (reason == DLL_PROCESS_ATTACH)
+  {
+    g_tls_cb_ran = 1;
+    g_thread_local_slot = 0x11223344u;
+  }
+}
+
+}  // namespace
+
+#if defined(_M_X64)
+#pragma section(".CRT$XLB", read)
+__declspec(allocate(".CRT$XLB")) PIMAGE_TLS_CALLBACK g_tls_callbacks[] = {tls_callback, nullptr};
+#elif defined(_M_IX86)
+#pragma section(".CRT$XLB", read)
+__declspec(allocate(".CRT$XLB")) PIMAGE_TLS_CALLBACK g_tls_callbacks[] = {tls_callback, nullptr};
+#endif
+
+extern "C" __declspec(dllexport) std::uint32_t __stdcall magic_value()
+{
+  return g_magic_marker;
+}
+
+extern "C" __declspec(dllexport) std::uint32_t __stdcall dllmain_tag_value()
+{
+  return g_dllmain_tag;
+}
+
+extern "C" __declspec(dllexport) std::uint32_t __stdcall tls_cb_ran_value()
+{
+  return g_tls_cb_ran;
+}
+
+extern "C" __declspec(dllexport) std::uint32_t __stdcall thread_local_value()
+{
+  return g_thread_local_slot;
+}
+
+extern "C" __declspec(dllexport) std::uint64_t __stdcall self_addr_value()
+{
+  return g_self_addr;
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
+{
+  (void)reserved;
+  if (reason == DLL_PROCESS_ATTACH)
+  {
+    g_self_addr = reinterpret_cast<std::uint64_t>(instance);
+    g_dllmain_tag = 0xD11A11u;
+  }
+  return TRUE;
+}

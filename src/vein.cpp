@@ -1,5 +1,7 @@
 #include <vein/vein.hpp>
 
+#include "vein/remote/engine.hpp"
+
 namespace vein
 {
 
@@ -15,9 +17,6 @@ auto inject(std::uint32_t pid, const Image& image, InjectionType method, Executi
 auto inject(Process& process, const Image& image, InjectionType method, ExecutionType executor,
             const Options& options) -> Result<InjectionResult>
 {
-  (void)options;
-  (void)method;
-  (void)executor;
   const Arch image_arch = image.arch();
   const Arch target_arch = process.arch();
 
@@ -30,15 +29,21 @@ auto inject(Process& process, const Image& image, InjectionType method, Executio
                                         "image arch does not match target process arch");
 
   if (executor == ExecutionType::ThreadHijack && target_arch == Arch::X64 &&
-      sizeof(void*) == sizeof(std::uint32_t))
+      !remote::hijack_supported_on_this_host())
   {
     return Result<InjectionResult>::err(ErrorCode::UnsupportedCrossBitness,
                                        "ThreadHijack from x86 host to x64 target is not supported");
   }
 
-  // Engine implementation (codegen + remote stubs) lands in M2-M4.
-  return Result<InjectionResult>::err(
-      ErrorCode::Unsupported, "injection engine not implemented yet (M0 scaffold)");
+  if (!image.is_dll())
+    return Result<InjectionResult>::err(ErrorCode::InvalidImage, "image is not a DLL");
+
+  const remote::ExecutionMethod exec_method =
+      executor == ExecutionType::ThreadHijack ? remote::ExecutionMethod::ThreadHijack
+                                               : remote::ExecutionMethod::NtCreateThreadEx;
+  if (method == InjectionType::LoadLibraryX)
+    return detail::inject_load_library(process, image, exec_method, options);
+  return detail::inject_manual_map(process, image, exec_method, options);
 }
 
 }  // namespace vein

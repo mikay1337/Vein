@@ -25,6 +25,22 @@ enum class ErrorCode : std::uint32_t
   InternalError,
 };
 
+// ManualMap pipeline stages (written into Error.stage / InjectionResult.stage
+// by the in-target shellcode as it progresses; 0 == none yet).
+enum class MapStage : std::uint32_t
+{
+  None = 0,
+  Map = 1,       // host-side: allocate + copy headers/sections
+  Reloc = 2,     // DIR64 (x64) / HIGHLOW (x86)
+  Cookie = 3,    // __security_cookie regeneration
+  Imports = 4,   // normal + delay imports
+  Exception = 5, // x64: RtlAddFunctionTable (x86: no-op, conservative)
+  Tls = 6,       // TLS template + callbacks (manual current-thread setup)
+  Protect = 7,   // per-section NtProtectVirtualMemory + header RO
+  DllMain = 8,   // DLL_PROCESS_ATTACH
+  Done = 9,      // success
+};
+
 struct Error
 {
   ErrorCode code{ErrorCode::Ok};

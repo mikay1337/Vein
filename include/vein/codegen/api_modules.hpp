@@ -356,7 +356,7 @@ struct GetProcAddressModule
 template <class Traits>
 struct LoadLibraryModule
 {
-  using requirements = depends_on<FindModuleByNameModule<Traits>, FindExportModule<Traits>>;
+  using requirements = depends_on<FindModuleByNameModule<Traits>, FindExportModule<Traits>, GetProcAddressModule<Traits>>;
   static constexpr auto symbol = Symbol("LoadLibraryW");
 
   static auto emit(Compiler<Traits>& cc) -> asmjit::Label
@@ -379,10 +379,12 @@ struct LoadLibraryModule
 
     auto find_module = *cc.get_symbol(FindModuleByNameModule<Traits>::symbol);
     auto find_export = *cc.get_symbol(FindExportModule<Traits>::symbol);
+    auto get_proc = *cc.get_symbol(GetProcAddressModule<Traits>::symbol);
+    (void)find_export;
 
     if constexpr (Traits::is_x64)
     {
-      // 7 pushes => aligned; sub 0x20 for shadow space (calls below need 32).
+      // 7 pushes => aligned; sub 40 for shadow space + alignment pad.
       a.push(x86::rbx);
       a.push(x86::rsi);
       a.push(x86::rdi);
@@ -390,8 +392,14 @@ struct LoadLibraryModule
       a.push(x86::r13);
       a.push(x86::r14);
       a.push(x86::r15);
-      a.sub(x86::rsp, asmjit::Imm(40));  // 32 shadow + 8 pad keeps alignment
-      a.mov(x86::rbx, x86::rcx);          // path
+      // Entry rsp%16==8; 7 pushes (56B) leave rsp%16==0, so `sub rsp,32`
+      // (shadow space) keeps rsp%16==0 at every `call` below. (sub 40 would
+      // misalign by 8 -- proven fatal: real LoadLibraryW faults on it.)
+      a.sub(x86::rsp, asmjit::Imm(32));
+      // path lives in r12 across the get_proc sibling call: GetProcAddress's
+      // resolve tail uses rbx as module base and returns with rbx clobbered,
+      // so caching path in rbx would pass kernel32's base as the path.
+      a.mov(x86::r12, x86::rcx);  // path
       a.lea(x86::rcx, x86::ptr(kernel_label));
       detail::call_sibling(cc, find_module);
       a.test(x86::rax, x86::rax);
@@ -399,12 +407,15 @@ struct LoadLibraryModule
       a.je(fail);
       a.mov(x86::rcx, x86::rax);  // kernel32 base
       a.lea(x86::rdx, x86::ptr(func_label));
-      detail::call_sibling(cc, find_export);
+      // GetProcAddress (not raw FindExport): kernel32 exports are commonly
+      // forwarded to kernelbase; FindExport would return a tagged string
+      // pointer and `call rax` below would jump into 0x8000... space.
+      detail::call_sibling(cc, get_proc);
       a.test(x86::rax, x86::rax);
       a.je(fail);
-      a.mov(x86::rcx, x86::rbx);  // path arg
+      a.mov(x86::rcx, x86::r12);  // path arg
       a.call(x86::rax);
-      a.add(x86::rsp, asmjit::Imm(40));
+      a.add(x86::rsp, asmjit::Imm(32));
       a.pop(x86::r15);
       a.pop(x86::r14);
       a.pop(x86::r13);
@@ -415,7 +426,7 @@ struct LoadLibraryModule
       a.ret();
       a.bind(fail);
       a.xor_(x86::eax, x86::eax);
-      a.add(x86::rsp, asmjit::Imm(40));
+      a.add(x86::rsp, asmjit::Imm(32));
       a.pop(x86::r15);
       a.pop(x86::r14);
       a.pop(x86::r13);
@@ -445,7 +456,7 @@ struct LoadLibraryModule
       a.lea(x86::eax, x86::ptr(func_label));
       a.push(x86::eax);   // name (arg2)
       a.push(x86::edi);   // module (arg1)
-      detail::call_sibling(cc, find_export);
+      detail::call_sibling(cc, get_proc);  // forwarder-following (see x64 note)
       // stdcall callee cleans 8 bytes.
       a.test(x86::eax, x86::eax);
       a.je(fail);

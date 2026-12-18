@@ -41,6 +41,7 @@ target_sources(
     src/process/memory.cpp
     src/process/snapshot.cpp
     src/vein.cpp
+    src/injection_host.cpp
     src/codegen/compiler.cpp
     src/remote/deployment.cpp
     src/remote/engine.cpp
@@ -85,4 +86,33 @@ if(VEIN_BUILD_TESTS)
   endif()
   target_link_libraries(vein_execution_test PRIVATE vein)
   add_test(NAME vein_execution_test COMMAND vein_execution_test)
+
+  add_executable(vein_manual_map_test tests/manual_map_test.cpp)
+  target_compile_definitions(vein_manual_map_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  if(MSVC)
+    target_compile_options(vein_manual_map_test PRIVATE /W4 /permissive- /EHsc)
+  endif()
+  target_link_libraries(vein_manual_map_test PRIVATE vein)
+  add_test(NAME vein_manual_map_test COMMAND vein_manual_map_test)
+
+  # Fixture DLLs (native + cross-arch) + dependency wiring for the test above.
+  add_subdirectory(tests/fixtures)
+
+  # Stage cross-arch fixture DLLs next to the test exe (test resolves
+  # fixtures relative to its exe dir; the cross build happens in the
+  # fixtures/ subtree build dir).
+  if(CMAKE_GENERATOR_PLATFORM STREQUAL "x64" OR CMAKE_GENERATOR_PLATFORM STREQUAL "X64")
+    set(_vein_cross_tag "x86")
+  else()
+    set(_vein_cross_tag "x64")
+  endif()
+  set(_vein_cross_dir "${CMAKE_CURRENT_BINARY_DIR}/tests/fixtures/cross_${_vein_cross_tag}")
+  add_custom_command(TARGET vein_manual_map_test POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${_vein_cross_dir}/Release/vein_fixture_${_vein_cross_tag}.dll"
+      "$<TARGET_FILE_DIR:vein_manual_map_test>/vein_fixture_${_vein_cross_tag}.dll"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${_vein_cross_dir}/Release/vein_fixture_fail_${_vein_cross_tag}.dll"
+      "$<TARGET_FILE_DIR:vein_manual_map_test>/vein_fixture_fail_${_vein_cross_tag}.dll"
+    COMMENT "Staging cross-arch fixture DLLs next to vein_manual_map_test")
 endif()

@@ -62,7 +62,10 @@ struct RemoteExecutionContext
   Ptr result{0};                   // routine return value (rax/eax)
   Ptr original_address{0};         // hijack: RIP/EIP to resume at (0 for thread-create)
   Ptr shellcode_entry{0};          // BasicExecutionModule entry (diagnostics)
-  std::uint8_t padding0[Traits::is_x64 ? 0x28 : 12]{};  // -> fxsave offset (0x60 / 0x30)
+  // ManualMap shellcode writes the failing NTSTATUS here (and the failing
+  // MapStage into `stage`) before returning 0; host surfaces both in Error.
+  std::int32_t nt_status{0};
+  std::uint8_t padding0[Traits::is_x64 ? 0x24 : 8]{};  // -> fxsave offset (0x60 / 0x30)
   std::uint8_t fxsave_area[0x200]{};                 // 512-byte FXSAVE/FXRSTOR image (runtime)
   std::uint8_t xsave_area[0x2000]{};                 // 8 KiB XSAVE/XRSTOR image (runtime, optional)
 };

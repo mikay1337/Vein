@@ -79,16 +79,17 @@ struct BasicExecutionModule
       a.push(x86::r13);
       a.push(x86::r14);
       a.push(x86::r15);
-      // Entry rsp%16==8. 7 pushes -> rsp%16==8. `sub rsp,40` brings it to
-      // ...8, so at `call` rsp%16==0 (8 bytes of alignment + shadow space).
-      // Correct per the Win64 ABI.
+      // Entry rsp%16==8; 7 pushes (56B) leave rsp%16==0. `sub rsp,32`
+      // (shadow space) keeps rsp%16==0 at `call`, per the Win64 ABI.
+      // NOTE: sub 40 here would MISALIGN (0-8==8) -- survivable for simple
+      // callees, fatal for aligned-SSE users like LoadLibraryW.
       a.mov(x86::rbx, x86::rcx);  // ctx
       a.mov(x86::byte_ptr(x86::rbx, static_cast<int32_t>(kOffState)), asmjit::Imm(1));
       a.mov(x86::rsi, x86::qword_ptr(x86::rbx, static_cast<int32_t>(kOffRoutine)));
       a.mov(x86::rcx, x86::qword_ptr(x86::rbx, static_cast<int32_t>(kOffArgument)));
-      a.sub(x86::rsp, asmjit::Imm(40));
+      a.sub(x86::rsp, asmjit::Imm(32));
       a.call(x86::rsi);
-      a.add(x86::rsp, asmjit::Imm(40));
+      a.add(x86::rsp, asmjit::Imm(32));
       a.mov(x86::qword_ptr(x86::rbx, static_cast<int32_t>(kOffResult)), x86::rax);
       a.mov(x86::eax, teb_mem<Traits>(Traits::teb_last_error_offset, 4));
       a.mov(x86::dword_ptr(x86::rbx, static_cast<int32_t>(kOffWin32Error)), x86::eax);

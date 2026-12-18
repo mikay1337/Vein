@@ -4,12 +4,14 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <optional>
 #include <thread>
 #include <utility>
 
 #include "vein/codegen/compiler.hpp"
 #include "vein/codegen/execution_modules.hpp"
+#include "vein/remote/engine_impl.hpp"
 #include "vein/codegen/traits.hpp"
 #include "vein/core/result.hpp"
 #include "vein/nt/ntdll.hpp"
@@ -56,10 +58,26 @@ struct Impl
     (void)cc.template emit_module<codegen::ThreadHijackEntryModule<Traits>>();
   }
 
+  // Injection deploy emits the same M3 stack plus caller modules (lazily,
+  // through the type-erased EmitFn).
+  static auto emit_all_injection(Cc& cc, detail::EmitFn& emit) -> void
+  {
+    emit_all(cc);
+    emit(static_cast<void*>(&cc), Traits::arch);
+  }
+
   static auto measure() -> Result<Layout>
   {
+    return measure_with(nullptr);
+  }
+
+  static auto measure_with(detail::EmitFn* emit) -> Result<Layout>
+  {
     Cc cc;
-    emit_all(cc);
+    if (emit != nullptr)
+      emit_all_injection(cc, *emit);
+    else
+      emit_all(cc);
     auto image = cc.build_at_base(0x10000);
     if (!image)
       return Result<Layout>::err(image.error());
@@ -93,8 +111,20 @@ struct Impl
                      std::uint64_t argument, std::uint64_t original_address, std::uint32_t custom_entry_offset)
       -> Result<Deployed>
   {
+    return deploy_impl(process, mem, method, routine, argument, original_address, custom_entry_offset, nullptr,
+                       nullptr, std::string_view{});
+  }
+
+  // Injection deploy: same pipeline, but the routine/argument pair is
+  // produced by `hook` after the region is allocated (hook may write its own
+  // remote parameter block) and the entry is chosen by symbol name.
+  static auto deploy_impl(Process& process, const RemoteMemory& mem, ExecutionMethod method, std::uint64_t routine,
+                          std::uint64_t argument, std::uint64_t original_address,
+                          std::uint32_t custom_entry_offset, detail::EmitFn* emit,
+                          RemoteExecutor::DeployHook* hook, std::string_view entry_symbol) -> Result<Deployed>
+  {
     (void)process;
-    auto layout_result = measure();
+    auto layout_result = measure_with(emit);
     if (!layout_result)
       return Result<Deployed>::err(layout_result.error());
     const Layout& layout = layout_result.value();
@@ -116,7 +146,10 @@ struct Impl
     };
 
     Cc cc;
-    emit_all(cc);
+    if (emit != nullptr)
+      emit_all_injection(cc, *emit);
+    else
+      emit_all(cc);
     auto image = cc.build_at_base(static_cast<std::uint64_t>(base));
     if (!image)
       return fail(image.error());
@@ -144,16 +177,54 @@ struct Impl
 
     const std::uint32_t ctx_region_offset =
         region_offset(layout.context_flat, layout.code_bytes, data_page);
-    const std::uint32_t entry_flat =
-        custom_entry_offset != 0
-            ? custom_entry_offset
-            : (method == ExecutionMethod::NtCreateThreadEx ? layout.nt_entry_flat : layout.hijack_entry_flat);
+    std::uint32_t entry_flat = 0;
+    if (hook != nullptr)
+    {
+      const auto it = image.value().named_symbols.find(std::string(entry_symbol));
+      if (it == image.value().named_symbols.end())
+        return fail(Error{ErrorCode::InternalError, "injection entry symbol not emitted: " + std::string(entry_symbol)});
+      // Injection path: thread still enters via the execution thunk so
+      // BasicExecution runs and the poll/free discipline holds. Entering
+      // `entry_symbol` directly skips BasicExecution (state never flips,
+      // argument register wrong) -- it names the routine the hook patches
+      // into the context, validated above, not the thread entry.
+      entry_flat = method == ExecutionMethod::NtCreateThreadEx ? layout.nt_entry_flat : layout.hijack_entry_flat;
+    }
+    else
+    {
+      entry_flat = custom_entry_offset != 0
+                       ? custom_entry_offset
+                       : (method == ExecutionMethod::NtCreateThreadEx ? layout.nt_entry_flat
+                                                                       : layout.hijack_entry_flat);
+    }
     const std::uint32_t entry_region_offset = region_offset(entry_flat, layout.code_bytes, data_page);
+
+    // Injection hooks learn the routine/argument only now that the region
+    // exists (their parameter blocks live inside it).
+    std::uint64_t final_routine = routine;
+    std::uint64_t final_argument = argument;
+    if (hook != nullptr)
+    {
+      RemoteExecutor::DeployInfo info{};
+      info.stub_base = base;
+      info.context_address = base + ctx_region_offset;
+      info.symbol_address = [&base, &image, &layout, &data_page](std::string_view name) -> std::uint64_t {
+        const auto it = image.value().named_symbols.find(std::string(name));
+        if (it == image.value().named_symbols.end())
+          return 0;
+        return static_cast<std::uint64_t>(base + region_offset(it->second, layout.code_bytes, data_page));
+      };
+      auto hooked = (*hook)(info);
+      if (!hooked)
+        return fail(hooked.error());
+      final_routine = hooked.value().first;
+      final_argument = hooked.value().second;
+    }
 
     const auto entry_remote = static_cast<typename Traits::Ptr>(base + entry_region_offset);
     if (auto p = patch_remote_context<Traits>(mem, region, ctx_region_offset,
-                                              static_cast<typename Traits::Ptr>(routine),
-                                              static_cast<typename Traits::Ptr>(argument),
+                                              static_cast<typename Traits::Ptr>(final_routine),
+                                              static_cast<typename Traits::Ptr>(final_argument),
                                               static_cast<typename Traits::Ptr>(original_address),
                                               entry_remote);
         !p)
@@ -187,6 +258,9 @@ struct Impl
         out.result = ctx.value().result;
         out.win32_error = ctx.value().win32_error;
         out.stage = ctx.value().stage;
+        out.nt_status = ctx.value().nt_status;
+        out.stub_base = deployed.region.base;
+        out.stub_size = deployed.region.size;
         out.thread_id = tid;
         out.timed_out = false;
         return Result<ExecutionOutcome>::ok(out);
@@ -350,10 +424,20 @@ struct Impl
     if (thread == nullptr)
       return Result<ExecutionOutcome>::err(ErrorCode::RemoteError, "no hijackable thread found");
 
+    // Injection deploys resolved routine/argument into the context at deploy
+    // time; re-read them so the hijack re-patch below preserves them.
+    std::uint64_t effective_routine = routine;
+    std::uint64_t effective_argument = argument;
+    if (auto ctx = read_remote_context<Traits>(mem, deployed.region, deployed.context_offset))
+    {
+      effective_routine = ctx.value().routine;
+      effective_argument = ctx.value().argument;
+    }
+
     const auto entry_remote = static_cast<typename Traits::Ptr>(deployed.region.base + deployed.entry_offset);
     if (auto p = patch_remote_context<Traits>(mem, deployed.region, deployed.context_offset,
-                                              static_cast<typename Traits::Ptr>(routine),
-                                              static_cast<typename Traits::Ptr>(argument),
+                                              static_cast<typename Traits::Ptr>(effective_routine),
+                                              static_cast<typename Traits::Ptr>(effective_argument),
                                               static_cast<typename Traits::Ptr>(original_ip),
                                               entry_remote);
         !p)
@@ -408,10 +492,28 @@ struct Impl
                       std::uint64_t argument, const Options& options, std::uint32_t custom_entry_offset)
       -> Result<ExecutionOutcome>
   {
+    return execute_impl(process, mem, method, routine, argument, options, custom_entry_offset, nullptr, nullptr,
+                        std::string_view{});
+  }
+
+  static auto execute_injection(Process& process, const RemoteMemory& mem, ExecutionMethod method,
+                                const Options& options, detail::EmitFn& emit, RemoteExecutor::DeployHook& hook,
+                                std::string_view entry_symbol) -> Result<ExecutionOutcome>
+  {
+    return execute_impl(process, mem, method, 0, 0, options, 0, &emit, &hook, entry_symbol);
+  }
+
+  static auto execute_impl(Process& process, const RemoteMemory& mem, ExecutionMethod method, std::uint64_t routine,
+                           std::uint64_t argument, const Options& options, std::uint32_t custom_entry_offset,
+                           detail::EmitFn* emit, RemoteExecutor::DeployHook* hook,
+                           std::string_view entry_symbol) -> Result<ExecutionOutcome>
+  {
     // Hijack deploys with original_address=0 and patches it after picking
     // the victim (the poll loop reads the final value); thread-create has
-    // no original address.
-    auto deployed_result = deploy(process, mem, method, routine, argument, 0, custom_entry_offset);
+    // no original address. Injection hooks resolve the real routine/argument
+    // during deploy; hijack re-patches them when it picks the victim.
+    auto deployed_result = deploy_impl(process, mem, method, routine, argument, 0, custom_entry_offset, emit, hook,
+                                       entry_symbol);
     if (!deployed_result)
       return Result<ExecutionOutcome>::err(deployed_result.error());
     const Deployed& deployed = deployed_result.value();
@@ -454,6 +556,11 @@ auto RemoteExecutor::execute(ExecutionMethod method, Arch target_arch, std::uint
   return execute(method, target_arch, routine, argument, options, 0);
 }
 
+static auto dump_hook(RemoteExecutor& exec) -> void
+{
+  (void)exec;
+}
+
 auto RemoteExecutor::execute(ExecutionMethod method, Arch target_arch, std::uint64_t routine, std::uint64_t argument,
                              const Options& options, std::uint32_t entry_offset) -> Result<ExecutionOutcome>
 {
@@ -471,5 +578,30 @@ auto RemoteExecutor::execute(ExecutionMethod method, Arch target_arch, std::uint
       return Result<ExecutionOutcome>::err(ErrorCode::ArchMismatch, "unknown target architecture");
   }
 }
+
+namespace detail
+{
+
+auto execute_injection_impl(RemoteExecutor& executor, ExecutionMethod method, Arch target_arch,
+                            const Options& options, EmitFn&& emit, RemoteExecutor::DeployHook&& hook,
+                            std::string_view entry_symbol) -> Result<ExecutionOutcome>
+{
+  if (method == ExecutionMethod::ThreadHijack && target_arch == Arch::X64 && !hijack_supported_on_this_host())
+    return Result<ExecutionOutcome>::err(ErrorCode::UnsupportedCrossBitness,
+                                         "ThreadHijack x86 host -> x64 target is unsupported");
+  switch (target_arch)
+  {
+    case Arch::X86:
+      return Impl<TraitsX86>::execute_injection(executor.process_handle_for_impl(), executor.memory_for_impl(),
+                                                method, options, emit, hook, entry_symbol);
+    case Arch::X64:
+      return Impl<TraitsX64>::execute_injection(executor.process_handle_for_impl(), executor.memory_for_impl(),
+                                                method, options, emit, hook, entry_symbol);
+    default:
+      return Result<ExecutionOutcome>::err(ErrorCode::ArchMismatch, "unknown target architecture");
+  }
+}
+
+}  // namespace detail
 
 }  // namespace vein::remote

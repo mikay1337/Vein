@@ -46,6 +46,7 @@ auto Image::load_file(const std::filesystem::path& path) -> Result<Image>
   }
 
   Image image;
+  image.source_path_ = path;
   image.owned_.resize(static_cast<std::size_t>(size));
   file.seekg(0, std::ios::beg);
   if (size > 0 && !file.read(reinterpret_cast<char*>(image.owned_.data()), size))

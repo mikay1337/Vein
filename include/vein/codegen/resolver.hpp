@@ -19,7 +19,8 @@ namespace detail
 {
 
 // Loads the PEB pointer into `out` (segment override per target arch):
-// x86 `mov eax, fs:[0x18]`, x64 `mov rax, gs:[0x30]`.
+// x86 `mov eax, fs:[0x30]`, x64 `mov rax, gs:[0x60]` (TEB.ProcessEnvironmentBlock;
+// fs:[0x18]/gs:[0x30] are TEB.Self and must NOT be used here).
 template <class Traits>
 void load_peb(Compiler<Traits>& cc, asmjit::x86::Gp out)
 {
@@ -102,6 +103,7 @@ struct FindModuleByNameModule
       auto fold_b_done = a.new_label();
       auto done = a.new_label();
       auto epilogue = a.new_label();
+      auto len_scan = a.new_label();
 
       a.bind(loop);
       a.cmp(x86::r9, x86::r8);
@@ -110,12 +112,26 @@ struct FindModuleByNameModule
       a.shr(x86::r10d, asmjit::Imm(1));  // bytes -> wchar count
       a.mov(x86::r11, x86::ptr(x86::r9, static_cast<int32_t>(Traits::ldr_entry_base_dll_name_buffer_offset)));
 
-      a.xor_(x86::ebx, x86::ebx);
+      // NOTE on structure: len_loop/cmp_loop are emitted AFTER the loop
+      // header in code order (header, then loop bodies below, then
+      // mismatch/next_entry). The previous inline emission placed the
+      // cmp_done success block before mismatch, and asmjit's label
+      // resolution for the short backward jmp(len_loop) landed inside the
+      // cmp instruction. Emitting bodies in execution order avoids it.
+      a.jmp(len_loop);
+
+      a.bind(mismatch);
+      a.bind(next_entry);
+      a.mov(x86::r9, x86::ptr(x86::r9, static_cast<int32_t>(Traits::ldr_entry_flink_offset)));
+      a.jmp(loop);
+
       a.bind(len_loop);
+      a.xor_(x86::ebx, x86::ebx);
+      a.bind(len_scan);
       a.cmp(x86::word_ptr(x86::rsi, x86::rbx, 1), asmjit::Imm(0));
       a.je(len_done);
       a.inc(x86::ebx);
-      a.jmp(len_loop);
+      a.jmp(len_scan);
       a.bind(len_done);
       a.cmp(x86::ebx, x86::r10d);
       a.jne(mismatch);
@@ -135,10 +151,6 @@ struct FindModuleByNameModule
       a.bind(cmp_done);
       a.mov(x86::rax, x86::ptr(x86::r9, static_cast<int32_t>(Traits::ldr_entry_dll_base_offset)));
       a.jmp(epilogue);
-      a.bind(mismatch);
-      a.bind(next_entry);
-      a.mov(x86::r9, x86::ptr(x86::r9, static_cast<int32_t>(Traits::ldr_entry_flink_offset)));
-      a.jmp(loop);
       a.bind(done);
       a.xor_(x86::eax, x86::eax);
       a.bind(epilogue);
@@ -154,8 +166,12 @@ struct FindModuleByNameModule
     else
     {
       // Frame: push ebp; mov ebp,esp; push ebx,esi,edi; sub esp,0x18.
-      // Locals: [ebp-0x04]=len_chars, [ebp-0x08]=buf, [ebp-0x10]=j,
-      //         [ebp-0x14]=cha, [ebp-0x18]=chb.
+      // Saved regs occupy [ebp-4]=ebx, [ebp-8]=esi, [ebp-0xC]=edi, so locals
+      // start at ebp-0x10: [ebp-0x10]=len_chars, [ebp-0x14]=buf, [ebp-0x18]=j
+      // (spare), [ebp-0x1C]=cha, [ebp-0x20]=chb. (Writing locals at ebp-4/-8
+      // would clobber the callee-saved regs on the way out -- proven fatal.)
+      // Locals: [ebp-0x10]=len_chars, [ebp-0x14]=buf, [ebp-0x18]=j,
+      //         [ebp-0x1C]=cha, [ebp-0x20]=chb.
       // Registers: ebx=name, ecx=ldr/temp, edx=head, esi=entry(link), eax=temp.
       a.push(x86::ebp);
       a.mov(x86::ebp, x86::esp);
@@ -180,57 +196,62 @@ struct FindModuleByNameModule
       auto fold_a_done = a.new_label();
       auto fold_b_done = a.new_label();
       auto epilogue = a.new_label();
+      auto len_scan = a.new_label();
 
       a.bind(loop);
       a.cmp(x86::esi, x86::edx);
       a.je(done);
       a.movzx(x86::eax, x86::word_ptr(x86::esi, static_cast<int32_t>(Traits::ldr_entry_base_dll_name_offset)));
       a.shr(x86::eax, asmjit::Imm(1));
-      a.mov(x86::dword_ptr(x86::ebp, -0x04), x86::eax);
-      a.mov(x86::eax, x86::dword_ptr(x86::esi, static_cast<int32_t>(Traits::ldr_entry_base_dll_name_buffer_offset)));
-      a.mov(x86::dword_ptr(x86::ebp, -0x08), x86::eax);
-
-      a.xor_(x86::eax, x86::eax);
-      a.bind(len_loop);
-      a.cmp(x86::word_ptr(x86::ebx, x86::eax, 1), asmjit::Imm(0));
-      a.je(len_done);
-      a.inc(x86::eax);
-      a.jmp(len_loop);
-      a.bind(len_done);
-      a.cmp(x86::eax, x86::dword_ptr(x86::ebp, -0x04));
-      a.jne(mismatch);
-
-      a.mov(x86::dword_ptr(x86::ebp, -0x10), asmjit::Imm(0));
-      a.bind(cmp_loop);
-      a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x10));
-      a.cmp(x86::eax, x86::dword_ptr(x86::ebp, -0x04));
-      a.jae(cmp_done);
-      a.mov(x86::ecx, x86::dword_ptr(x86::ebp, -0x08));  // buf
-      a.movzx(x86::eax, x86::word_ptr(x86::ecx, x86::eax, 1));
-      a.mov(x86::dword_ptr(x86::ebp, -0x14), x86::eax);  // cha
-      a.mov(x86::ecx, x86::dword_ptr(x86::ebp, -0x10));  // j
-      a.movzx(x86::eax, x86::word_ptr(x86::ebx, x86::ecx, 1));
-      a.mov(x86::dword_ptr(x86::ebp, -0x18), x86::eax);  // chb
-      a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x14));
-      detail::fold_ascii_lower(cc, x86::eax, fold_a_done);
-      a.mov(x86::dword_ptr(x86::ebp, -0x14), x86::eax);
-      a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x18));
-      detail::fold_ascii_lower(cc, x86::eax, fold_b_done);
-      a.mov(x86::dword_ptr(x86::ebp, -0x18), x86::eax);
-      a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x14));
-      a.cmp(x86::eax, x86::dword_ptr(x86::ebp, -0x18));
-      a.jne(mismatch);
-      a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x10));
-      a.inc(x86::eax);
       a.mov(x86::dword_ptr(x86::ebp, -0x10), x86::eax);
-      a.jmp(cmp_loop);
-      a.bind(cmp_done);
-      a.mov(x86::eax, x86::dword_ptr(x86::esi, static_cast<int32_t>(Traits::ldr_entry_dll_base_offset)));
-      a.jmp(epilogue);
+      a.mov(x86::eax, x86::dword_ptr(x86::esi, static_cast<int32_t>(Traits::ldr_entry_base_dll_name_buffer_offset)));
+      a.mov(x86::dword_ptr(x86::ebp, -0x14), x86::eax);
+
+      a.jmp(len_loop);
+
       a.bind(mismatch);
       a.bind(next_entry);
       a.mov(x86::esi, x86::dword_ptr(x86::esi, static_cast<int32_t>(Traits::ldr_entry_flink_offset)));
       a.jmp(loop);
+
+      a.bind(len_loop);
+      a.xor_(x86::eax, x86::eax);
+      a.bind(len_scan);
+      a.cmp(x86::word_ptr(x86::ebx, x86::eax, 1), asmjit::Imm(0));
+      a.je(len_done);
+      a.inc(x86::eax);
+      a.jmp(len_scan);
+      a.bind(len_done);
+      a.cmp(x86::eax, x86::dword_ptr(x86::ebp, -0x10));
+      a.jne(mismatch);
+
+      a.mov(x86::dword_ptr(x86::ebp, -0x18), asmjit::Imm(0));
+      a.bind(cmp_loop);
+      a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x18));
+      a.cmp(x86::eax, x86::dword_ptr(x86::ebp, -0x10));
+      a.jae(cmp_done);
+      a.mov(x86::ecx, x86::dword_ptr(x86::ebp, -0x14));  // buf
+      a.movzx(x86::eax, x86::word_ptr(x86::ecx, x86::eax, 1));
+      a.mov(x86::dword_ptr(x86::ebp, -0x1C), x86::eax);  // cha
+      a.mov(x86::ecx, x86::dword_ptr(x86::ebp, -0x18));  // j
+      a.movzx(x86::eax, x86::word_ptr(x86::ebx, x86::ecx, 1));
+      a.mov(x86::dword_ptr(x86::ebp, -0x20), x86::eax);  // chb
+      a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x1C));
+      detail::fold_ascii_lower(cc, x86::eax, fold_a_done);
+      a.mov(x86::dword_ptr(x86::ebp, -0x1C), x86::eax);
+      a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x20));
+      detail::fold_ascii_lower(cc, x86::eax, fold_b_done);
+      a.mov(x86::dword_ptr(x86::ebp, -0x20), x86::eax);
+      a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x1C));
+      a.cmp(x86::eax, x86::dword_ptr(x86::ebp, -0x20));
+      a.jne(mismatch);
+      a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x18));
+      a.inc(x86::eax);
+      a.mov(x86::dword_ptr(x86::ebp, -0x18), x86::eax);
+      a.jmp(cmp_loop);
+      a.bind(cmp_done);
+      a.mov(x86::eax, x86::dword_ptr(x86::esi, static_cast<int32_t>(Traits::ldr_entry_dll_base_offset)));
+      a.jmp(epilogue);
       a.bind(done);
       a.xor_(x86::eax, x86::eax);
       a.bind(epilogue);
@@ -361,6 +382,9 @@ struct FindExportModule
       a.cmp(x86::rcx, x86::qword_ptr(x86::rsp, 8));
       a.jae(no_fwd);
       a.mov(x86::rdx, asmjit::Imm(static_cast<std::int64_t>(0x8000000000000000ull)));
+      // Tag the ABSOLUTE string pointer (base+RVA), not the bare RVA:
+      // consumers strip the tag and dereference rax directly.
+      a.add(x86::rax, x86::rbx);
       a.or_(x86::rax, x86::rdx);  // tag: forwarder
       a.jmp(epilogue);
       a.bind(no_fwd);
@@ -382,15 +406,17 @@ struct FindExportModule
     else
     {
       // Frame: push ebp; mov ebp,esp; push ebx,esi,edi; sub esp,0x24.
-      // Locals: [ebp-0x04]=exp_rva, [ebp-0x08]=exp_size, [ebp-0x0C]=num_names,
-      // [ebp-0x10]=funcs, [ebp-0x14]=names, [ebp-0x18]=ords, [ebp-0x1C]=i,
-      // [ebp-0x20]=k. Registers: edi=base, ebx=name, esi=exp dir, eax/ecx/edx temp.
+      // Saved regs occupy [ebp-4]=ebx, [ebp-8]=esi, [ebp-0xC]=edi, so locals
+      // start at ebp-0x10:
+      // [ebp-0x10]=exp_rva, [ebp-0x14]=exp_size, [ebp-0x18]=num_names,
+      // [ebp-0x1C]=funcs, [ebp-0x20]=names, [ebp-0x24]=ords, [ebp-0x28]=i,
+      // [ebp-0x2C]=k. Registers: edi=base, ebx=name, esi=exp dir, eax/ecx/edx temp.
       a.push(x86::ebp);
       a.mov(x86::ebp, x86::esp);
       a.push(x86::ebx);
       a.push(x86::esi);
       a.push(x86::edi);
-      a.sub(x86::esp, asmjit::Imm(0x24));
+      a.sub(x86::esp, asmjit::Imm(0x30));
       a.mov(x86::edi, x86::dword_ptr(x86::ebp, 8));   // base
       a.mov(x86::ebx, x86::dword_ptr(x86::ebp, 12));  // name
 
@@ -410,70 +436,71 @@ struct FindExportModule
       a.cmp(x86::word_ptr(x86::eax), asmjit::Imm(0x20B));
       a.je(is64);
       a.mov(x86::ecx, x86::dword_ptr(x86::eax, 96));
-      a.mov(x86::dword_ptr(x86::ebp, -0x04), x86::ecx);
+      a.mov(x86::dword_ptr(x86::ebp, -0x10), x86::ecx);
       a.mov(x86::ecx, x86::dword_ptr(x86::eax, 100));
-      a.mov(x86::dword_ptr(x86::ebp, -0x08), x86::ecx);
+      a.mov(x86::dword_ptr(x86::ebp, -0x14), x86::ecx);
       a.jmp(have_rva);
       a.bind(is64);
       a.mov(x86::ecx, x86::dword_ptr(x86::eax, 112));
-      a.mov(x86::dword_ptr(x86::ebp, -0x04), x86::ecx);
+      a.mov(x86::dword_ptr(x86::ebp, -0x10), x86::ecx);
       a.mov(x86::ecx, x86::dword_ptr(x86::eax, 116));
-      a.mov(x86::dword_ptr(x86::ebp, -0x08), x86::ecx);
+      a.mov(x86::dword_ptr(x86::ebp, -0x14), x86::ecx);
       a.bind(have_rva);
 
-      a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x04));
+      a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x10));
       a.lea(x86::esi, x86::ptr(x86::edi, x86::eax));  // export directory
       a.mov(x86::eax, x86::dword_ptr(x86::esi, 24));
-      a.mov(x86::dword_ptr(x86::ebp, -0x0C), x86::eax);
+      a.mov(x86::dword_ptr(x86::ebp, -0x18), x86::eax);
       a.mov(x86::eax, x86::dword_ptr(x86::esi, 28));
       a.add(x86::eax, x86::edi);
-      a.mov(x86::dword_ptr(x86::ebp, -0x10), x86::eax);
+      a.mov(x86::dword_ptr(x86::ebp, -0x1C), x86::eax);
       a.mov(x86::eax, x86::dword_ptr(x86::esi, 32));
       a.add(x86::eax, x86::edi);
-      a.mov(x86::dword_ptr(x86::ebp, -0x14), x86::eax);
+      a.mov(x86::dword_ptr(x86::ebp, -0x20), x86::eax);
       a.mov(x86::eax, x86::dword_ptr(x86::esi, 36));
       a.add(x86::eax, x86::edi);
-      a.mov(x86::dword_ptr(x86::ebp, -0x18), x86::eax);
-      a.mov(x86::dword_ptr(x86::ebp, -0x1C), asmjit::Imm(0));
+      a.mov(x86::dword_ptr(x86::ebp, -0x24), x86::eax);
+      a.mov(x86::dword_ptr(x86::ebp, -0x28), asmjit::Imm(0));
 
       a.bind(loop);
-      a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x1C));
-      a.cmp(x86::eax, x86::dword_ptr(x86::ebp, -0x0C));
+      a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x28));
+      a.cmp(x86::eax, x86::dword_ptr(x86::ebp, -0x18));
       a.jae(not_found);
-      a.mov(x86::edx, x86::dword_ptr(x86::ebp, -0x14));  // names[]
+      a.mov(x86::edx, x86::dword_ptr(x86::ebp, -0x20));  // names[]
       a.mov(x86::edx, x86::dword_ptr(x86::edx, x86::eax, 2));
       a.lea(x86::edx, x86::ptr(x86::edi, x86::edx));  // cur name ptr
-      a.mov(x86::dword_ptr(x86::ebp, -0x20), asmjit::Imm(0));  // k = 0
+      a.mov(x86::dword_ptr(x86::ebp, -0x2C), asmjit::Imm(0));  // k = 0
       a.bind(scmp_loop);
-      a.mov(x86::ecx, x86::dword_ptr(x86::ebp, -0x20));
+      a.mov(x86::ecx, x86::dword_ptr(x86::ebp, -0x2C));
       a.movzx(x86::eax, x86::byte_ptr(x86::edx, x86::ecx));
       a.movzx(x86::ecx, x86::byte_ptr(x86::ebx, x86::ecx));
       a.cmp(x86::eax, x86::ecx);
       a.jne(next_name);
       a.test(x86::al, x86::al);
       a.je(match);
-      a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x20));
+      a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x2C));
       a.inc(x86::eax);
-      a.mov(x86::dword_ptr(x86::ebp, -0x20), x86::eax);
+      a.mov(x86::dword_ptr(x86::ebp, -0x2C), x86::eax);
       a.jmp(scmp_loop);
       a.bind(next_name);
-      a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x1C));
+      a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x28));
       a.inc(x86::eax);
-      a.mov(x86::dword_ptr(x86::ebp, -0x1C), x86::eax);
+      a.mov(x86::dword_ptr(x86::ebp, -0x28), x86::eax);
       a.jmp(loop);
 
       a.bind(match);
-      a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x1C));
-      a.mov(x86::ecx, x86::dword_ptr(x86::ebp, -0x18));  // ordinals[]
+      a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x28));
+      a.mov(x86::ecx, x86::dword_ptr(x86::ebp, -0x24));  // ordinals[]
       a.movzx(x86::eax, x86::word_ptr(x86::ecx, x86::eax, 1));
-      a.mov(x86::ecx, x86::dword_ptr(x86::ebp, -0x10));  // functions[]
+      a.mov(x86::ecx, x86::dword_ptr(x86::ebp, -0x1C));  // functions[]
       a.mov(x86::eax, x86::dword_ptr(x86::ecx, x86::eax, 2));  // fn RVA
-      a.cmp(x86::eax, x86::dword_ptr(x86::ebp, -0x04));
+      a.cmp(x86::eax, x86::dword_ptr(x86::ebp, -0x10));
       a.jb(no_fwd);
       a.mov(x86::ecx, x86::eax);
-      a.sub(x86::ecx, x86::dword_ptr(x86::ebp, -0x04));
-      a.cmp(x86::ecx, x86::dword_ptr(x86::ebp, -0x08));
+      a.sub(x86::ecx, x86::dword_ptr(x86::ebp, -0x10));
+      a.cmp(x86::ecx, x86::dword_ptr(x86::ebp, -0x14));
       a.jae(no_fwd);
+      a.add(x86::eax, x86::edi);  // absolute string ptr (consumers deref it)
       a.or_(x86::eax, asmjit::Imm(0x80000000));  // tag: forwarder
       a.jmp(epilogue);
       a.bind(no_fwd);
@@ -482,7 +509,7 @@ struct FindExportModule
       a.bind(not_found);
       a.xor_(x86::eax, x86::eax);
       a.bind(epilogue);
-      a.add(x86::esp, asmjit::Imm(0x24));
+      a.add(x86::esp, asmjit::Imm(0x30));
       a.pop(x86::edi);
       a.pop(x86::esi);
       a.pop(x86::ebx);

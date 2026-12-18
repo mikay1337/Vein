@@ -1,0 +1,9 @@
+; Undecorated export names (the x86 stdcall decoration _name@N would break
+; GetProcAddress("magic_value") lookups from the test on x86 builds).
+LIBRARY vein_fixture
+EXPORTS
+    magic_value
+    dllmain_tag_value
+    tls_cb_ran_value
+    thread_local_value
+    self_addr_value

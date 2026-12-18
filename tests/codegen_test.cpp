@@ -94,6 +94,145 @@ bool test_traits()
   return true;
 }
 
+
+// --- in-process runtime probes (M4 regression) ------------------------------
+// The resolver/API shellcode was only byte-checked until M4; executing it
+// in-process catches RIP-relative/alignment bugs immediately.
+#ifdef _WIN32
+#include <Windows.h>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace
+{
+
+template <class Traits>
+bool probe_resolver_runtime()
+{
+  vein::codegen::Compiler<Traits> cc;
+  (void)cc.emit_module<vein::codegen::FindModuleByNameModule<Traits>>();
+  (void)cc.emit_module<vein::codegen::FindExportModule<Traits>>();
+  (void)cc.emit_module<vein::codegen::GetProcAddressModule<Traits>>();
+  (void)cc.emit_module<vein::codegen::LoadLibraryModule<Traits>>();
+
+  constexpr std::size_t kAlloc = 0x10000;
+  void* alloc = ::VirtualAlloc(nullptr, kAlloc, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+  if (!alloc)
+    return false;
+  struct Guard
+  {
+    void* p;
+    ~Guard() { ::VirtualFree(p, 0, MEM_RELEASE); }
+  } guard{alloc};
+
+  auto built = cc.build_at_base(reinterpret_cast<std::uint64_t>(alloc));
+  if (!built)
+    return false;
+  const auto& code = built.value().code;
+  const auto& data = built.value().data;
+  const std::size_t data_page = (code.size() + 0xFFF) & ~static_cast<std::size_t>(0xFFF);
+  std::memcpy(alloc, code.data(), code.size());
+  if (!data.empty())
+    std::memcpy(static_cast<std::uint8_t*>(alloc) + data_page, data.data(), data.size());
+
+  auto flat_of = [&](const char* name) -> std::uint32_t {
+    const auto it = built.value().named_symbols.find(name);
+    return it == built.value().named_symbols.end() ? 0xFFFFFFFFu : it->second;
+  };
+  auto addr_of = [&](const char* name) -> std::uint64_t {
+    const std::uint32_t flat = flat_of(name);
+    if (flat == 0xFFFFFFFFu)
+      return 0;
+    const std::size_t off = flat < code.size() ? flat : flat - code.size() + data_page;
+    return reinterpret_cast<std::uint64_t>(alloc) + off;
+  };
+
+  if constexpr (!Traits::is_x64)
+  {
+    // Runtime probes run the HOST arch only (drawing on its own modules).
+#if defined(_M_IX86)
+    using FnFindModule = void*(__stdcall*)(const wchar_t*);
+    using FnFindExport = void*(__stdcall*)(void*, const char*);
+    using FnGetProc = void*(__stdcall*)(void*, const char*);
+    using FnLoadLib = void*(__stdcall*)(const wchar_t*);
+    auto find_module = reinterpret_cast<FnFindModule>(addr_of("FindModuleByName"));
+    auto find_export = reinterpret_cast<FnFindExport>(addr_of("FindExport"));
+    auto get_proc = reinterpret_cast<FnGetProc>(addr_of("GetProcAddress"));
+    auto load_lib = reinterpret_cast<FnLoadLib>(addr_of("LoadLibraryW"));
+    if (!find_module || !find_export || !get_proc || !load_lib)
+      return false;
+    const wchar_t kname[] = L"kernel32.dll";
+    void* kernel = find_module(kname);
+    std::fprintf(stderr, "FindModuleByName(kernel32.dll) = %p (real %p)\n", kernel,
+                 static_cast<void*>(::GetModuleHandleW(L"kernel32.dll")));
+    if (!kernel)
+      return false;
+    void* raw = find_export(kernel, "LoadLibraryW");
+    std::fprintf(stderr, "FindExport(LoadLibraryW) = %p tagged=%d\n", raw,
+                 raw && (reinterpret_cast<std::uintptr_t>(raw) & 0x80000000u) != 0);
+    void* proc = get_proc(kernel, "LoadLibraryW");
+    std::fprintf(stderr, "GetProcAddress(LoadLibraryW) = %p (real %p)\n", proc,
+                 reinterpret_cast<void*>(&::LoadLibraryW));
+    if (!proc)
+      return false;
+    void* mod = load_lib(L"kernel32.dll");
+    std::fprintf(stderr, "LoadLibraryW(kernel32.dll) = %p\n", mod);
+    return mod != nullptr;
+#else
+    return true;
+#endif
+  }
+  else
+  {
+#if defined(_M_X64)
+    using FnFindModule = void*(__fastcall*)(const wchar_t*);
+    using FnFindExport = void*(__fastcall*)(void*, const char*);
+    using FnGetProc = void*(__fastcall*)(void*, const char*);
+    using FnLoadLib = void*(__fastcall*)(const wchar_t*);
+    auto find_module = reinterpret_cast<FnFindModule>(addr_of("FindModuleByName"));
+    auto find_export = reinterpret_cast<FnFindExport>(addr_of("FindExport"));
+    auto get_proc = reinterpret_cast<FnGetProc>(addr_of("GetProcAddress"));
+    auto load_lib = reinterpret_cast<FnLoadLib>(addr_of("LoadLibraryW"));
+    if (!find_module || !find_export || !get_proc || !load_lib)
+      return false;
+    const wchar_t kname[] = L"kernel32.dll";
+    void* kernel = find_module(kname);
+    std::fprintf(stderr, "FindModuleByName(kernel32.dll) = %p (real %p)\n", kernel,
+                 static_cast<void*>(::GetModuleHandleW(L"kernel32.dll")));
+    if (!kernel)
+      return false;
+    void* raw = find_export(kernel, "LoadLibraryW");
+    std::fprintf(stderr, "FindExport(LoadLibraryW) = %p tagged=%d\n", raw,
+                 raw && (reinterpret_cast<std::uintptr_t>(raw) & 0x8000000000000000ull) != 0);
+    void* proc = get_proc(kernel, "LoadLibraryW");
+    std::fprintf(stderr, "GetProcAddress(LoadLibraryW) = %p (real %p)\n", proc,
+                 reinterpret_cast<void*>(&::LoadLibraryW));
+    if (!proc)
+      return false;
+    void* mod = load_lib(L"kernel32.dll");
+    std::fprintf(stderr, "LoadLibraryW(kernel32.dll) = %p\n", mod);
+    return mod != nullptr;
+#else
+    return true;
+#endif
+  }
+}
+
+bool test_resolver_runtime_probe()
+{
+#if defined(_M_X64)
+  return probe_resolver_runtime<TraitsX64>();
+#elif defined(_M_IX86)
+  return probe_resolver_runtime<TraitsX86>();
+#else
+  return true;
+#endif
+}
+
+}  // namespace
+#endif
+
 }  // namespace
 
 int main()
@@ -107,6 +246,9 @@ int main()
   run("test_traits", &test_traits);
   run("test_cross_arch_from_both_hosts", &test_cross_arch_from_both_hosts);
   run("test_embed_data", &test_embed_data);
+#ifdef _WIN32
+  run("test_resolver_runtime_probe", &test_resolver_runtime_probe);
+#endif
   if (!ok)
   {
     std::fprintf(stderr, "codegen_test FAILED\n");
