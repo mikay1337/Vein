@@ -28,8 +28,9 @@ bool test_result()
   if (!void_ok.success())
     return false;
 
-  auto void_err = vein::Result<void>::err(vein::Error{vein::ErrorCode::RemoteError, "x", -1, 5, 3});
-  if (void_err.success() || void_err.error().stage != 3 || void_err.error().nt_status != -1)
+  auto void_err =
+      vein::Result<void>::err(vein::Error{vein::ErrorCode::RemoteError, "x", -1, 5, vein::MapStage::Cookie});
+  if (void_err.success() || void_err.error().stage != vein::MapStage::Cookie || void_err.error().nt_status != -1)
     return false;
   return true;
 }

@@ -1,4 +1,6 @@
 // ManualMap host-side staging + LoadLibraryX for the vein::inject facade.
+// (Entry points declared in injection_host.hpp; see vein.hpp for the stable
+// public API.)
 //
 // ManualMap (PRD FR-7): the host performs the memory-only stages
 // (Map, Reloc, Cookie, Protect) with NtWriteVirtualMemory/NtProtectVirtualMemory
@@ -34,6 +36,7 @@
 #include "vein/process/memory.hpp"
 #include "vein/process/process.hpp"
 #include "vein/remote/engine.hpp"
+#include "injection_host.hpp"
 #include "vein/remote/engine_impl.hpp"
 #include "vein/vein.hpp"
 
@@ -305,20 +308,37 @@ auto section_protect(std::uint32_t characteristics) -> std::uint32_t
   return PAGE_READWRITE;  // conservative: never EXECUTE_READWRITE for unknown
 }
 
-auto map_stage_name(std::uint32_t stage) -> const char*
+auto map_stage_name(MapStage stage) -> const char*
 {
   switch (stage)
   {
-    case 1: return "Map";
-    case 2: return "Reloc";
-    case 3: return "Cookie";
-    case 4: return "Imports";
-    case 5: return "Exception";
-    case 6: return "Tls";
-    case 7: return "Protect";
-    case 8: return "DllMain";
-    case 9: return "Done";
+    case MapStage::Map: return "Map";
+    case MapStage::Reloc: return "Reloc";
+    case MapStage::Cookie: return "Cookie";
+    case MapStage::Imports: return "Imports";
+    case MapStage::Exception: return "Exception";
+    case MapStage::Tls: return "Tls";
+    case MapStage::Protect: return "Protect";
+    case MapStage::DllMain: return "DllMain";
+    case MapStage::Done: return "Done";
     default: return "None";
+  }
+}
+
+auto to_map_stage(std::uint32_t stage) -> MapStage
+{
+  switch (stage)
+  {
+    case 1: return MapStage::Map;
+    case 2: return MapStage::Reloc;
+    case 3: return MapStage::Cookie;
+    case 4: return MapStage::Imports;
+    case 5: return MapStage::Exception;
+    case 6: return MapStage::Tls;
+    case 7: return MapStage::Protect;
+    case 8: return MapStage::DllMain;
+    case 9: return MapStage::Done;
+    default: return MapStage::None;
   }
 }
 
@@ -387,7 +407,7 @@ auto inject_load_library(Process& process, const Image& image, remote::Execution
   result.image_base_or_module = outcome.value().result;
   result.module_result = static_cast<std::int64_t>(outcome.value().result);
   result.win32_error = outcome.value().win32_error;
-  result.stage = outcome.value().stage;
+  result.stage = MapStage::None;  // LoadLibraryX has no ManualMap stages
   result.timed_out = outcome.value().timed_out;
   result.remote_alloc_base = remote_path;
   result.remote_alloc_size = path_bytes;
@@ -425,10 +445,10 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     return Result<InjectionResult>::err(alloc.error());
   const std::uintptr_t map_base = alloc.value();
 
-  auto fail = [&](Error error, std::uint32_t stage) -> Result<InjectionResult> {
+  auto fail = [&](Error error, MapStage stage) -> Result<InjectionResult> {
     (void)mem.free(map_base);
     Error e = error;
-    if (e.stage == 0)
+    if (e.stage == MapStage::None)
       e.stage = stage;
     return Result<InjectionResult>::err(e);
   };
@@ -441,7 +461,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   // remote RVA -- TLS normalization and relocations never reached the
   // mapped image, corrupting the heap via a garbage template size.)
   if (size_of_image > (64ull << 20))
-    return fail(Error{ErrorCode::InvalidImage, "SizeOfImage too large"}, 2);
+    return fail(Error{ErrorCode::InvalidImage, "SizeOfImage too large"}, MapStage::Reloc);
   std::vector<std::uint8_t> buffer(static_cast<std::size_t>(size_of_image), 0);
   {
     const std::uint64_t header_bytes = align_up64(image.size_of_headers(), 0x1000);
@@ -460,10 +480,10 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   }
   std::uint64_t cookie_va = 0;
   if (auto prep = prepare_mapped_image(image, map_base, buffer, cookie_va); !prep)
-    return fail(prep.error(), 2);
+    return fail(prep.error(), MapStage::Reloc);
 
   if (auto w = mem.write(map_base, buffer.data(), buffer.size()); !w)
-    return fail(w.error(), 1);
+    return fail(w.error(), MapStage::Map);
   // (Protect stage happens AFTER the stub runs: IAT must stay writable.
   //  See the protect block below the engine call.)
 
@@ -483,14 +503,14 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
                         ? mem.allocate_low(sizeof(std::uint64_t), PAGE_READWRITE)
                         : mem.allocate(0, sizeof(std::uint64_t), PAGE_READWRITE);
   if (!slot_alloc)
-    return fail(slot_alloc.error(), 8);
+    return fail(slot_alloc.error(), MapStage::DllMain);
   const std::uintptr_t result_slot = slot_alloc.value();
   {
     std::uint64_t zero{};
     if (auto w = mem.write(result_slot, &zero, sizeof(zero)); !w)
     {
       (void)mem.free(result_slot);
-      return fail(w.error(), 8);
+      return fail(w.error(), MapStage::DllMain);
     }
   }
 
@@ -503,7 +523,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     if (auto r = mem.read(probe_addr, &probe, 1); !r)
     {
       (void)mem.free(result_slot);
-      return fail(r.error(), 1);
+      return fail(r.error(), MapStage::Map);
     }
   }
 
@@ -575,8 +595,8 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   if (!outcome)
   {
     Error e = outcome.error();
-    if (e.stage == 0)
-      e.stage = 1;
+    if (e.stage == MapStage::None)
+      e.stage = MapStage::Map;
     (void)mem.free(result_slot);
     (void)mem.free(map_base);
     return Result<InjectionResult>::err(e);
@@ -584,12 +604,13 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
 
   if (outcome.value().result == 0)
   {
+    const MapStage failed_stage = to_map_stage(outcome.value().stage);
     Error e{};
     e.code = ErrorCode::RemoteError;
-    e.message = std::string("ManualMap failed at stage ") + map_stage_name(outcome.value().stage);
+    e.message = std::string("ManualMap failed at stage ") + map_stage_name(failed_stage);
     e.nt_status = outcome.value().nt_status;
     e.win32_error = outcome.value().win32_error;
-    e.stage = outcome.value().stage;
+    e.stage = failed_stage;
     (void)mem.free(result_slot);
     (void)mem.free(map_base);
     return Result<InjectionResult>::err(e);
@@ -612,7 +633,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   {
     const std::uint32_t page = 0x1000;
     if (auto pr = mem.protect(map_base, page, PAGE_READONLY); !pr)
-      return fail(pr.error(), 7);
+      return fail(pr.error(), MapStage::Protect);
     for (const auto& sec : image.sections())
     {
       const std::uint64_t span = sec.virtual_size != 0 ? sec.virtual_size : sec.raw_size;
@@ -621,15 +642,14 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
       const std::uintptr_t addr = map_base + align_up64(sec.virtual_address, page);
       const std::size_t size = static_cast<std::size_t>(align_up64(span, page));
       if (auto pr = mem.protect(addr, size, section_protect(sec.characteristics)); !pr)
-        return fail(pr.error(), 7);
+        return fail(pr.error(), MapStage::Protect);
     }
   }
 
   InjectionResult result{};
   result.image_base_or_module = outcome.value().result;
-  result.module_result = static_cast<std::int64_t>(outcome.value().result);
   result.win32_error = outcome.value().win32_error;
-  result.stage = outcome.value().stage;
+  result.stage = to_map_stage(outcome.value().stage);
   result.timed_out = outcome.value().timed_out;
   result.remote_alloc_base = map_base;
   result.remote_alloc_size = static_cast<std::size_t>(size_of_image);

@@ -443,6 +443,32 @@ Keputusan kunci:
 - `vein_manual_map_test` (ll/mm/mmf/cross) dan seluruh suite `ctest` lulus
   5/5 di host x64 maupun x86.
 
+## 14b. Catatan Implementasi (M5, 2026-12-18)
+
+- Facade publik distabilkan di `vein/vein.hpp` (satu include publik):
+  `vein::inject` (overload PID dan `Process&`), `InjectionType`,
+  `ExecutionType`, `Options`, `InjectionResult`, `Result<T>`/`Error`,
+  `Image`, `Process`. Header publik tidak lagi mengikutsertakan header
+  internal `vein/remote/engine.hpp` (pengguna facade tidak terpaksa menarik
+  header codegen/engine ke TU mereka); deklarasi staging internal
+  (`inject_load_library`/`inject_manual_map`) dipindah ke
+  `src/injection_host.hpp` yang hanya di-include oleh `src/vein.cpp` dan
+  `src/injection_host.cpp`.
+- `Error::stage` dan `InjectionResult::stage` kini bertipe `MapStage`
+  (bukan `uint32_t` mentah). Nilai mentah dari shellcode (`ExecutionOutcome::
+  stage`) dikonversi sekali di host (`to_map_stage`); nilai tidak dikenal
+  menjadi `MapStage::None`. Konvensi kontrak: sukses mengembalikan
+  `InjectionResult` dengan `stage` akhir; gagal mengembalikan `Error` dengan
+  `code` + `stage` + `nt_status` + `win32_error` terisi bila tersedia.
+- `Options`: `flags` belum mendefinisikan bit apa pun di v1 — nilai non-zero
+  ditolak facade dengan `ErrorCode::Unsupported` (gagal keras ketimbang
+  diabaikan diam-diam); `timeout` negatif ditolak dengan
+  `ErrorCode::InvalidArgument`. Keduanya diuji di `vein_manual_map_test`
+  (`facade`).
+- Perbaikan kecil: penugasan ganda `module_result` pada jalur sukses
+  ManualMap dihapus (nilai BOOL `DllMain` dari result slot adalah yang
+  terakhir dan sekarang satu-satunya).
+
 ## 14. Catatan Implementasi (M3, 2026-12-18)
 
 - Execution engine selesai (`vein::remote`): context block RW ter-embed di stub

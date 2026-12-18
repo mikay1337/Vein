@@ -1,5 +1,6 @@
 #include <vein/vein.hpp>
 
+#include "injection_host.hpp"
 #include "vein/remote/engine.hpp"
 
 namespace vein
@@ -19,6 +20,12 @@ auto inject(Process& process, const Image& image, InjectionType method, Executio
 {
   const Arch image_arch = image.arch();
   const Arch target_arch = process.arch();
+
+  if (options.flags != 0)
+    return Result<InjectionResult>::err(ErrorCode::Unsupported,
+                                        "unknown Options.flags bits set (no option flags are defined in v1)");
+  if (options.timeout.count() < 0)
+    return Result<InjectionResult>::err(ErrorCode::InvalidArgument, "Options.timeout must be non-negative");
 
   if (image_arch == Arch::Unknown)
     return Result<InjectionResult>::err(ErrorCode::InvalidImage, "image arch unknown");

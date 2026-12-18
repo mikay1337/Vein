@@ -47,7 +47,8 @@ struct Error
   std::string message{};
   std::int32_t nt_status{0};  // NTSTATUS (0 == success)
   std::uint32_t win32_error{0};
-  std::uint32_t stage{0};  // ManualMap stage (see MapStage), 0 == none yet
+  // ManualMap pipeline stage reached (MapStage::None == not applicable).
+  MapStage stage{MapStage::None};
 };
 
 template <class T>

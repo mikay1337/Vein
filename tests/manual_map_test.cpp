@@ -15,6 +15,7 @@
 
 #include <Windows.h>
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -148,7 +149,7 @@ void test_load_library_x(vein::Process& self)
   {
     if (res.error().message.size() > 0)
       std::printf("    error: %s (code %u stage %u)\n", res.error().message.c_str(),
-                  static_cast<unsigned>(res.error().code), res.error().stage);
+                  static_cast<unsigned>(res.error().code), static_cast<unsigned>(res.error().stage));
     return;
   }
   check(res.value().image_base_or_module != 0, "LoadLibraryX returned non-null module");
@@ -174,12 +175,13 @@ void test_manual_map_same_arch(vein::Process& self)
   {
     if (res.error().message.size() > 0)
       std::printf("    error: %s (code %u nt 0x%08X stage %u)\n", res.error().message.c_str(),
-                  static_cast<unsigned>(res.error().code), res.error().nt_status, res.error().stage);
+                  static_cast<unsigned>(res.error().code), res.error().nt_status,
+                  static_cast<unsigned>(res.error().stage));
     return;
   }
   const std::uintptr_t base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
   check(base != 0, "ManualMap returned non-null base");
-  check(res.value().stage == 9, "stage == Done");
+  check(res.value().stage == vein::MapStage::Done, "stage == Done");
   check(res.value().module_result != 0, "DllMain BOOL readback non-zero");
 
   const std::uint32_t magic_rva = resolve_export_rva(img.value(), "magic_value");
@@ -224,10 +226,34 @@ void test_manual_map_dllmain_false(vein::Process& self)
   check(!res.success(), "ManualMap(FALSE DllMain) fails");
   if (!res)
   {
-    std::printf("    error: %s (stage %u nt 0x%08X)\n", res.error().message.c_str(), res.error().stage,
-                res.error().nt_status);
-    check(res.error().stage == 8, "failure stage == DllMain");
+    std::printf("    error: %s (stage %u nt 0x%08X)\n", res.error().message.c_str(),
+                static_cast<unsigned>(res.error().stage), res.error().nt_status);
+    check(res.error().stage == vein::MapStage::DllMain, "failure stage == DllMain");
   }
+}
+
+void test_facade_option_validation(vein::Process& self)
+{
+  std::printf("[facade] option validation\n");
+  const auto path = exe_dir() / "vein_fixture_native.dll";
+  auto img = vein::Image::load_file(path);
+  check(img.success(), "fixture image loads");
+  if (!img)
+    return;
+
+  vein::Options bad_flags{};
+  bad_flags.flags = 1u;
+  auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
+                          vein::ExecutionType::NtCreateThreadEx, bad_flags);
+  check(!res.success() && res.error().code == vein::ErrorCode::Unsupported,
+        "unknown Options.flags rejected with Unsupported");
+
+  vein::Options bad_timeout{};
+  bad_timeout.timeout = std::chrono::milliseconds(-1);
+  res = vein::inject(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx,
+                     bad_timeout);
+  check(!res.success() && res.error().code == vein::ErrorCode::InvalidArgument,
+        "negative timeout rejected with InvalidArgument");
 }
 
 void test_cross_arch(const char* fixture_name)
@@ -330,6 +356,8 @@ int main(int argc, char** argv)
     test_manual_map_same_arch(self.value());
   if (only == "mmf" || only.empty())
     test_manual_map_dllmain_false(self.value());
+  if (only == "facade" || only.empty())
+    test_facade_option_validation(self.value());
   if (only == "cross" || only.empty())
   {
 #if defined(_M_X64)
