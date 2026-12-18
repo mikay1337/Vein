@@ -28,6 +28,11 @@ inline constexpr std::uint32_t k_stage_tls = 6;
 inline constexpr std::uint32_t k_stage_protect = 7;
 inline constexpr std::uint32_t k_stage_dllmain = 8;
 inline constexpr std::uint32_t k_stage_done = 9;
+// M9 append-only stages (identical numeric values to vein::MapStage).
+inline constexpr std::uint32_t k_stage_section_map = 10;
+inline constexpr std::uint32_t k_stage_loader_lock = 11;
+inline constexpr std::uint32_t k_stage_loader_tls = 12;
+inline constexpr std::uint32_t k_stage_cleanup = 13;
 
 template <class Traits>
 struct ManualMapRequest

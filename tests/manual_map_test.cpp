@@ -57,6 +57,8 @@ auto exe_dir() -> std::filesystem::path
 using FnU32 = std::uint32_t(__stdcall*)();
 using FnU64 = std::uint64_t(__stdcall*)();
 
+auto loader_lock_released(const std::filesystem::path& path) -> bool;
+
 auto call_export_u32(std::uintptr_t base, const char* name) -> std::uint32_t
 {
   // Resolve via the real loader table is not available for manual maps;
@@ -299,6 +301,9 @@ void test_manual_map_same_arch(vein::Process& self)
     check(mbi.Type == MEM_IMAGE || mbi.Type == MEM_MAPPED, "mapped view type is image/mapped (not MEM_PRIVATE)");
   }
 
+  check(loader_lock_released(exe_dir() / "vein_fixture_native.dll"),
+        "loader lock released after successful ManualMap");
+
   // Rollback discipline: release the mapped image via the public helper.
   check(vein::release_image(self, res.value()).success(), "release_image succeeds");
   MEMORY_BASIC_INFORMATION after{};
@@ -430,6 +435,43 @@ void test_manual_map_shift(vein::Process& self, std::uint32_t requested_shift, s
   check(released, "shifted allocation released");
 }
 
+struct LoaderProbe
+{
+  const wchar_t* path;
+  HMODULE module;
+  DWORD error;
+};
+
+auto WINAPI loader_probe_thread(void* param) -> DWORD
+{
+  auto* probe = static_cast<LoaderProbe*>(param);
+  probe->module = ::LoadLibraryW(probe->path);
+  probe->error = probe->module == nullptr ? ::GetLastError() : 0;
+  if (probe->module != nullptr)
+    ::FreeLibrary(probe->module);
+  return 0;
+}
+
+// Proves the target's loader lock was released: another load from the same
+// process must complete promptly. If the ManualMap stub leaked the lock this
+// worker blocks inside LoadLibraryW and the wait times out.
+auto loader_lock_released(const std::filesystem::path& path) -> bool
+{
+  LoaderProbe probe{path.c_str(), nullptr, 0};
+  HANDLE thread = ::CreateThread(nullptr, 0, &loader_probe_thread, &probe, 0, nullptr);
+  if (thread == nullptr)
+    return false;
+  const DWORD wait = ::WaitForSingleObject(thread, 5000);
+  if (wait != WAIT_OBJECT_0)
+  {
+    ::TerminateThread(thread, 0);
+    ::CloseHandle(thread);
+    return false;
+  }
+  ::CloseHandle(thread);
+  return true;
+}
+
 void test_manual_map_dllmain_false(vein::Process& self)
 {
   std::printf("[manualmap] DllMain FALSE fails at DllMain stage\n");
@@ -447,6 +489,8 @@ void test_manual_map_dllmain_false(vein::Process& self)
                 static_cast<unsigned>(res.error().stage), res.error().nt_status);
     check(res.error().stage == vein::MapStage::DllMain, "failure stage == DllMain");
   }
+  check(loader_lock_released(exe_dir() / "vein_fixture_native.dll"),
+        "loader lock released after failed ManualMap");
 }
 
 void test_manual_map_seh(vein::Process& self)

@@ -177,6 +177,12 @@ struct ManualMapModule
         cc.embed_data(detail::cstr_bytes("HeapAlloc").data(), detail::cstr_bytes("HeapAlloc").size());
     auto l_heapfree_name =
         cc.embed_data(detail::cstr_bytes("HeapFree").data(), detail::cstr_bytes("HeapFree").size());
+    auto l_ldrlock_name =
+        cc.embed_data(detail::cstr_bytes("LdrLockLoaderLock").data(),
+                      detail::cstr_bytes("LdrLockLoaderLock").size());
+    auto l_ldrunlock_name =
+        cc.embed_data(detail::cstr_bytes("LdrUnlockLoaderLock").data(),
+                      detail::cstr_bytes("LdrUnlockLoaderLock").size());
 
     const ManualMapRequest<Traits> zero_req{};
     (void)cc.embed_data(k_symbol_manual_map_request, &zero_req, sizeof(zero_req));
@@ -184,11 +190,12 @@ struct ManualMapModule
     if constexpr (Traits::is_x64)
     {
       return emit_x64(cc, l_ntdll_wide, l_rtl_name, l_kernel_wide, l_getheap_name, l_heapalloc_name,
-                      l_heapfree_name);
+                      l_heapfree_name, l_ldrlock_name, l_ldrunlock_name);
     }
     else
     {
-      return emit_x86(cc, l_kernel_wide, l_getheap_name, l_heapalloc_name, l_heapfree_name);
+      return emit_x86(cc, l_ntdll_wide, l_kernel_wide, l_getheap_name, l_heapalloc_name, l_heapfree_name,
+                      l_ldrlock_name, l_ldrunlock_name);
     }
   }
 
@@ -206,7 +213,8 @@ struct ManualMapModule
   // =======================================================================
   static auto emit_x64(Compiler<Traits>& cc, asmjit::Label l_ntdll_wide, asmjit::Label l_rtl_name,
                        asmjit::Label l_kernel_wide, asmjit::Label l_getheap_name,
-                       asmjit::Label l_heapalloc_name, asmjit::Label l_heapfree_name) -> asmjit::Label
+                       asmjit::Label l_heapalloc_name, asmjit::Label l_heapfree_name,
+                       asmjit::Label l_ldrlock_name, asmjit::Label l_ldrunlock_name) -> asmjit::Label
   {
     auto& a = cc.assembler();
     namespace x86 = asmjit::x86;
@@ -279,6 +287,41 @@ struct ManualMapModule
       // get_proc, not find_export: kernel32 exports may be forwarded.
       call_plain(get_proc);
     };
+
+    // ---------------- Loader lock (M9) ----------------
+    // LdrLockLoaderLock/LdrUnlockLoaderLock are resolved from the target's
+    // ntdll through the normal export walk (never hardcoded addresses). The
+    // cookie and unlock function live in the frame; the epilogue releases the
+    // lock on every return path (success and fail_with alike).
+    // Locals: cookie rbp-0x1C0, held rbp-0x1C8, unlock_fn rbp-0x1D0,
+    //         lock_fn rbp-0x1D8, disposition rbp-0x1E0.
+    a.mov(x86::dword_ptr(x86::rbp, -0x1C8), asmjit::Imm(0));
+    set_stage(k_stage_loader_lock);
+    {
+      auto lock_done = a.new_label();
+      auto lock_fail = a.new_label();
+      resolve_export(l_ntdll_wide, l_ldrlock_name);
+      a.test(x86::rax, x86::rax);
+      a.je(lock_fail);
+      a.mov(x86::qword_ptr(x86::rbp, -0x1D8), x86::rax);
+      resolve_export(l_ntdll_wide, l_ldrunlock_name);
+      a.test(x86::rax, x86::rax);
+      a.je(lock_fail);
+      a.mov(x86::qword_ptr(x86::rbp, -0x1D0), x86::rax);
+      a.mov(x86::dword_ptr(x86::rbp, -0x1E0), asmjit::Imm(0));
+      a.xor_(x86::ecx, x86::ecx);                    // Flags = 0
+      a.lea(x86::rdx, x86::ptr(x86::rbp, -0x1E0));   // Disposition*
+      a.lea(x86::r8, x86::ptr(x86::rbp, -0x1C0));    // Cookie*
+      a.mov(x86::r11, x86::qword_ptr(x86::rbp, -0x1D8));
+      call_plain(x86::r11);
+      a.test(x86::eax, x86::eax);
+      a.js(lock_fail);
+      a.mov(x86::dword_ptr(x86::rbp, -0x1C8), asmjit::Imm(1));
+      a.jmp(lock_done);
+      a.bind(lock_fail);
+      fail_with(static_cast<std::int32_t>(0xC0000001u));  // STATUS_UNSUCCESSFUL
+      a.bind(lock_done);
+    }
 
     // ---------------- Imports walk (shared) ----------------
     auto emit_walk = [&](const Walk& w, std::uint32_t req_rva_off) {
@@ -801,6 +844,20 @@ struct ManualMapModule
     a.mov(x86::rax, x86::ptr(x86::rax, static_cast<std::int32_t>(kReqImageBase)));
 
     a.bind(epilogue);
+    // Release the loader lock on every return path; r12 (callee-saved by
+    // Win64 API calls) preserves the return value across the unlock call.
+    a.mov(x86::r12, x86::rax);
+    {
+      auto skip_unlock = a.new_label();
+      a.cmp(x86::dword_ptr(x86::rbp, -0x1C8), asmjit::Imm(0));
+      a.je(skip_unlock);
+      a.xor_(x86::ecx, x86::ecx);                            // Flags = 0
+      a.mov(x86::rdx, x86::qword_ptr(x86::rbp, -0x1C0));    // Cookie
+      a.mov(x86::r11, x86::qword_ptr(x86::rbp, -0x1D0));    // LdrUnlockLoaderLock
+      call_plain(x86::r11);
+      a.bind(skip_unlock);
+    }
+    a.mov(x86::rax, x86::r12);
     // rbp points at the SAVED rbp slot ([rbp] = caller's rbp, [rbp+8] = ret).
     // Pops must start BELOW rbp: lea rsp,[rbp-0x38] (7 pushed regs), pop in
     // reverse push order, then pop rbp and ret. `mov rsp,rbp` + pops shifts
@@ -829,8 +886,10 @@ struct ManualMapModule
   //   namelen ebp-0x70, templsz ebp-0x6C, total ebp-0x68.
   // stdcall args pushed right-to-left; callees clean.
   // =======================================================================
-  static auto emit_x86(Compiler<Traits>& cc, asmjit::Label l_kernel_wide, asmjit::Label l_getheap_name,
-                       asmjit::Label l_heapalloc_name, asmjit::Label l_heapfree_name) -> asmjit::Label
+  static auto emit_x86(Compiler<Traits>& cc, asmjit::Label l_ntdll_wide, asmjit::Label l_kernel_wide,
+                       asmjit::Label l_getheap_name, asmjit::Label l_heapalloc_name,
+                       asmjit::Label l_heapfree_name, asmjit::Label l_ldrlock_name,
+                       asmjit::Label l_ldrunlock_name) -> asmjit::Label
   {
     auto& a = cc.assembler();
     namespace x86 = asmjit::x86;
@@ -918,6 +977,38 @@ struct ManualMapModule
       // return the tagged forwarder string and `call` would jump into it.
       a.call(get_proc);
     };
+
+    // ---------------- Loader lock (M9) ----------------
+    // Locals: cookie ebp-0x100, held ebp-0x104, unlock_fn ebp-0x108,
+    //         lock_fn ebp-0x10C, disposition ebp-0x110, ret_save ebp-0x114.
+    a.mov(x86::dword_ptr(x86::ebp, -0x104), asmjit::Imm(0));
+    set_stage(k_stage_loader_lock);
+    {
+      auto lock_done = a.new_label();
+      auto lock_fail = a.new_label();
+      resolve_export(l_ntdll_wide, l_ldrlock_name);
+      a.test(x86::eax, x86::eax);
+      a.je(lock_fail);
+      a.mov(x86::dword_ptr(x86::ebp, -0x10C), x86::eax);
+      resolve_export(l_ntdll_wide, l_ldrunlock_name);
+      a.test(x86::eax, x86::eax);
+      a.je(lock_fail);
+      a.mov(x86::dword_ptr(x86::ebp, -0x108), x86::eax);
+      a.mov(x86::dword_ptr(x86::ebp, -0x110), asmjit::Imm(0));
+      // LdrLockLoaderLock(Flags=0, &Disposition, &Cookie): stdcall ret 0xC.
+      a.lea(x86::eax, x86::ptr(x86::ebp, -0x110));  // arg2 Disposition*
+      a.lea(x86::ecx, x86::ptr(x86::ebp, -0x100));  // arg3 Cookie*
+      a.mov(x86::edx, asmjit::Imm(0));               // arg1 Flags
+      a.mov(x86::esi, x86::dword_ptr(x86::ebp, -0x10C));
+      call3(x86::esi, x86::edx, x86::eax, x86::ecx);
+      a.test(x86::eax, x86::eax);
+      a.js(lock_fail);
+      a.mov(x86::dword_ptr(x86::ebp, -0x104), asmjit::Imm(1));
+      a.jmp(lock_done);
+      a.bind(lock_fail);
+      fail_with(static_cast<std::int32_t>(0xC0000001u));
+      a.bind(lock_done);
+    }
 
     // ---------------- Imports walk (shared) ----------------
     auto emit_walk = [&](const Walk& w, std::uint32_t req_rva_off) {
@@ -1402,6 +1493,19 @@ struct ManualMapModule
     a.mov(x86::eax, x86::dword_ptr(x86::eax, static_cast<std::int32_t>(kReqImageBase)));
 
     a.bind(epilogue);
+    // Release the loader lock on every return path (stdcall ret 8).
+    a.mov(x86::dword_ptr(x86::ebp, -0x114), x86::eax);
+    {
+      auto skip_unlock = a.new_label();
+      a.cmp(x86::dword_ptr(x86::ebp, -0x104), asmjit::Imm(0));
+      a.je(skip_unlock);
+      a.mov(x86::edx, x86::dword_ptr(x86::ebp, -0x100));   // arg2 Cookie
+      a.mov(x86::ecx, asmjit::Imm(0));                     // arg1 Flags
+      a.mov(x86::esi, x86::dword_ptr(x86::ebp, -0x108));   // LdrUnlockLoaderLock
+      call2(x86::esi, x86::ecx, x86::edx);
+      a.bind(skip_unlock);
+    }
+    a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x114));
     a.add(x86::esp, asmjit::Imm(0x180));
     a.pop(x86::edi);
     a.pop(x86::esi);
