@@ -127,6 +127,13 @@ class Compiler
     return holder_.label_offset_from_base(label);
   }
 
+  // Registers a label under a SymbolId/name without binding it (data labels
+  // created via embed_data are bound immediately; this is for lookup only).
+  void register_symbol_public(SymbolId id, std::string_view name, asmjit::Label label)
+  {
+    register_symbol(id, name, label);
+  }
+
   template <std::size_t N>
   [[nodiscard]] auto offset_of(const Symbol<N>& symbol) const -> std::uint64_t
   {
@@ -249,6 +256,74 @@ class Compiler
     if (err != asmjit::Error::kOk)
       return Result<void>::err(ErrorCode::InternalError, "relocate_to_base failed");
     return Result<void>::ok();
+  }
+
+  // Materializes the section layout at a concrete base and copies the text
+  // (.text) and data (.data) sections into separate page-sized buffers.
+  // Section order follows Compiler construction: text first, data second.
+  // After a successful call the holder must not be emitted to again.
+  auto build_at_base(std::uint64_t base) -> Result<BuiltShellcode>
+  {
+    if (has_error())
+      return Result<BuiltShellcode>::err(ErrorCode::InternalError,
+                                          "asmjit error: " + error_handler_.message);
+
+    const asmjit::Error flatten_err = holder_.flatten();
+    if (flatten_err != asmjit::Error::kOk || has_error())
+      return Result<BuiltShellcode>::err(ErrorCode::InternalError,
+                                          "asmjit flatten failed: " +
+                                              std::to_string(static_cast<std::uint32_t>(flatten_err)));
+    if (holder_.has_unresolved_fixups())
+    {
+      (void)holder_.resolve_cross_section_fixups();
+      if (holder_.has_unresolved_fixups())
+        return Result<BuiltShellcode>::err(ErrorCode::InternalError, "unresolved shellcode fixups remain");
+    }
+
+    const asmjit::Error reloc_err = holder_.relocate_to_base(base);
+    if (reloc_err != asmjit::Error::kOk)
+      return Result<BuiltShellcode>::err(ErrorCode::InternalError, "relocate_to_base failed");
+
+    BuiltShellcode built{};
+    const auto sections = holder_.sections();
+    if (sections.size() < 2)
+      return Result<BuiltShellcode>::err(ErrorCode::InternalError, "shellcode section layout incomplete");
+
+    // Copy through one flattened snapshot so cross-section fixups and label
+    // materialization from relocate_to_base are reflected verbatim.
+    const std::uint64_t total = holder_.code_size();
+    if (total > 0xFFFFFFFFull)
+      return Result<BuiltShellcode>::err(ErrorCode::InternalError, "invalid shellcode size");
+    std::vector<std::uint8_t> flat(static_cast<std::size_t>(total));
+    if (holder_.copy_flattened_data(flat.data(), flat.size()) != asmjit::Error::kOk)
+      return Result<BuiltShellcode>::err(ErrorCode::InternalError, "copy_flattened_data failed");
+
+    auto copy_section = [&](asmjit::Section* section, std::vector<std::uint8_t>& out) -> bool {
+      const std::uint64_t size = section->real_size();
+      if (size > 0xFFFFFFFFull)
+        return false;
+      out.assign(static_cast<std::size_t>(size), 0);
+      if (size == 0)
+        return true;
+      const std::uint64_t offset = section->offset();
+      if (offset + size > flat.size())
+        return false;
+      for (std::uint64_t i = 0; i < size; ++i)
+        out[static_cast<std::size_t>(i)] = flat[static_cast<std::size_t>(offset + i)];
+      return true;
+    };
+
+    if (!copy_section(sections[0], built.code))
+      return Result<BuiltShellcode>::err(ErrorCode::InternalError, "failed to copy shellcode .text section");
+    if (!copy_section(sections[1], built.data))
+      return Result<BuiltShellcode>::err(ErrorCode::InternalError, "failed to copy shellcode .data section");
+    built.code_size = static_cast<std::uint32_t>(built.code.size());
+    built.data_size = static_cast<std::uint32_t>(built.data.size());
+    for (const auto& [id, label] : symbols_)
+      built.symbols[id] = static_cast<std::uint32_t>(holder_.label_offset_from_base(label));
+    for (const auto& [name, label] : named_symbols_)
+      built.named_symbols[name] = static_cast<std::uint32_t>(holder_.label_offset_from_base(label));
+    return Result<BuiltShellcode>::ok(std::move(built));
   }
 
  private:

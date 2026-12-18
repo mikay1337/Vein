@@ -42,6 +42,8 @@ target_sources(
     src/process/snapshot.cpp
     src/vein.cpp
     src/codegen/compiler.cpp
+    src/remote/deployment.cpp
+    src/remote/engine.cpp
 )
 
 target_include_directories(
@@ -75,4 +77,12 @@ if(VEIN_BUILD_TESTS)
   endif()
   target_link_libraries(vein_codegen_test PRIVATE vein)
   add_test(NAME vein_codegen_test COMMAND vein_codegen_test)
+
+  add_executable(vein_execution_test tests/execution_test.cpp)
+  target_compile_definitions(vein_execution_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  if(MSVC)
+    target_compile_options(vein_execution_test PRIVATE /W4 /permissive- /EHsc)
+  endif()
+  target_link_libraries(vein_execution_test PRIVATE vein)
+  add_test(NAME vein_execution_test COMMAND vein_execution_test)
 endif()

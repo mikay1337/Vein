@@ -410,3 +410,36 @@ Keputusan kunci:
   host). Shellcode resolver baru terverifikasi compile — eksekusi remote menyusul di M3.
 - Koreksi risiko M2: offset LDR link-relative, offset export-directory yang benar,
   scale array (shift, bukan byte count), dan alokasi register x86 bebas REX (r8+ dilarang).
+
+## 14. Catatan Implementasi (M3, 2026-12-18)
+
+- Execution engine selesai (`vein::remote`): context block RW ter-embed di stub
+  (`RemoteExecutionContext<Traits>` dengan `static_assert` offset per-arch),
+  `BasicExecutionModule` memanggil `routine(argument)` (kontrak stdcall),
+  menulis `result` + TEB `LastErrorValue`, lalu `state=Finished` terakhir.
+- `NtCreateThreadEntryModule` (thread-start ABI) dan `ThreadHijackEntryModule`
+  (pushfq/pushfd + semua GP, `fxsave`/`fxrstor` pada scratch stack 512B yang
+  di-realign secara eksplisit, `jmp [original_address]` setelah restore).
+  XSAVE di-reserve untuk jalur XCR0-aware berikutnya; stub tidak menyentuh YMM.
+- Deployment satu region kontigu: `.text` -> `PAGE_EXECUTE_READ`, `.data` ->
+  `PAGE_READWRITE` (halaman terpisah). Build dua-pass deterministik
+  (`Compiler::build_at_base`): ukur ukuran section, alokasi, rebuild
+  ter-relokasi ke base remote; offset label diterjemahkan dari flattened ke
+  region. Semua jalur gagal membebaskan region.
+- `RemoteExecutor`: `NtCreateThreadEx` (tunggu thread selesai sebelum free)
+  dan `ThreadHijack` (suspend kandidat yang Ready/Running dulu — snapshot
+  KTHREAD_STATE — fallback ke thread lain; satu resume; verifikasi RIP/EIP
+  sudah keluar dari region sebelum free). Timeout = region sengaja dibocorkan
+  (thread mungkin masih mereferensikannya), terdokumentasi di header.
+- `ThreadHijack` x86 host -> x64 target: `UnsupportedCrossBitness`
+  (`NtCreateThreadEx` tetap didukung; x64 host tidak punya `CONTEXT.Rip`
+  hanya pada compile x86 - dispatch runtime, bukan `if constexpr`).
+- Bug ditemukan & diperbaiki selama M3:
+  - offset ganda `data_page` pada patch/read context (`STATUS_INVALID_PARAMETER`).
+  - stride `SYSTEM_THREAD_INFORMATION` x86 = 64, bukan 60 (kernel meng-pad ke
+    8-byte alignment; terverifikasi empiris dari buffer live). Perbaikan di
+    `src/process/snapshot.cpp`.
+  - pemilihan korban hijack memakai `wait_reason` keliru (thread berputar
+    terdeteksi `WrUserRequest`); kini berdasarkan `thread_state` snapshot.
+- `vein_execution_test` (self-injection) lulus 4/4 di host x64 dan x86:
+  NtCreateThreadEx, ThreadHijack, timeout.

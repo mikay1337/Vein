@@ -63,7 +63,7 @@ auto make_layout() -> Layout
     // WaitReason(72) -> size 80 (8-byte aligned)
     layout.thread_wait_time = 24;
     layout.thread_start_address = 32;
-    layout.thread_client_id_tid = 48;  // ClientId.UniqueThread
+    layout.thread_client_id_tid = 48;  // ClientId (40) + UniqueProcess (8) = UniqueThread
     layout.thread_base_priority = 60;
     layout.thread_context_switches = 64;
     layout.thread_state = 68;
@@ -86,15 +86,18 @@ auto make_layout() -> Layout
 
     // SYSTEM_THREAD_INFORMATION (x86): times are 8 bytes each (4-byte aligned),
     // WaitTime(24) StartAddress(28) ClientId(32) Priority(40) BasePriority(44)
-    // ContextSwitches(48) ThreadState(52) WaitReason(56) -> size 60
+    // ContextSwitches(48) ThreadState(52) WaitReason(56). The SDK struct is
+    // 60 bytes, but the kernel pads each record to 8-byte alignment, so the
+    // stride is 64 (verified empirically against live NtQuerySystemInformation
+    // output: ClientId fields repeat every 64 bytes on x86).
     layout.thread_wait_time = 24;
     layout.thread_start_address = 28;
-    layout.thread_client_id_tid = 36;
+    layout.thread_client_id_tid = 36;  // ClientId (32) + UniqueProcess (4) = UniqueThread
     layout.thread_base_priority = 44;
     layout.thread_context_switches = 48;
     layout.thread_state = 52;
     layout.thread_wait_reason = 56;
-    layout.thread_size = 60;
+    layout.thread_size = 64;
   }
   return layout;
 }
