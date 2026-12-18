@@ -1,6 +1,6 @@
 # PRD — Vein
 
-**Status:** Draft
+**Status:** v1 selesai (M0–M6); ekstensi post-v1 FR-12 s.d. FR-14 direncanakan (M7–M9)
 **Branch:** `dev`
 **Tanggal:** 2026-12-18
 **Referensi:** kode legacy `Injector/` (branch `main`)
@@ -20,6 +20,14 @@ eksekusi (`NtCreateThreadEx`, `ThreadHijack`) dengan perbaikan menyeluruh pada b
 lifetime, kode generasi, penanganan error, dan portabilitas arsitektur yang ditemukan
 di kode lama.
 
+Fitur tambahan direncanakan sebagai perluasan post-v1 (FR-12 s.d. FR-14, milestone
+M7–M9): varian injeksi berbasis loader (`LoadLibraryExW`, `LdrLoadDll`,
+`LdrpLoadDll`, `LdrpLoadDllInternal`), metode eksekusi shellcode tambahan
+(`SetWindowsHookEx`, `QueueUserAPC`, `KernelCallback`, `FakeVEH`), dan fitur
+ManualMap tambahan (section mapping, loader lock, shift image, clean data
+directories, TLS loader-owned, SEH x86). Fitur-fitur ini **belum
+diimplementasikan**; status implementasi saat ini tercatat di §14a–§14c.
+
 ### 1.1 Tujuan
 
 1. Menyediakan API injeksi yang aman, deterministik, dan mudah dilaporkan errornya.
@@ -36,7 +44,11 @@ di kode lama.
 - Injeksi ke proses sistem yang dilindungi (PPL/protected process) tidak dijamin.
 - Fitur cloaking lanjutan (erase header, fake header, unlink PEB, fake thread id,
   hijack handle, dll.) hanya disiapkan slot opsinya; implementasi bertahap di luar
-  inti v1.
+  inti v1. Sebagian opsi ManualMap terkait (shift image, clean data directories)
+  direncanakan di FR-14.
+- Metode injeksi berbasis loader internal dan metode eksekusi non-thread
+  (FR-12/FR-13) bersifat eksperimental/undocumented dan tidak termasuk kriteria
+  penerimaan v1 (§7).
 - Dukungan Linux/macOS atau arsitektur ARM/ARM64.
 - ThreadHijack dari host x86 ke target x64 (tidak didukung, lihat §5.2).
 - API C (v1 hanya C++20).
@@ -160,6 +172,9 @@ validasi ketat sebelum view dipakai.
 - Path file di-embed ke data shellcode (UTF-16, null-terminated).
 - Mengembalikan `HMODULE` hasil di `InjectionResult`.
 
+> **Status:** terimplementasi di v1 (M4). Varian loader lain direncanakan di
+> FR-12.
+
 ### 4.7 FR-7 Metode injeksi: `ManualMap`
 
 Tahap berurutan di dalam shellcode target; setiap kegagalan mencatat tahap + status
@@ -182,6 +197,12 @@ dan melakukan rollback (free image) bila memungkinkan:
 8. **DllMain**: panggil `DLL_PROCESS_ATTACH` dengan `lpReserved` dari user data;
    laporkan hasil boolean.
 9. Kembalikan `imageBase` + status ke host.
+
+> **Status:** terimplementasi di v1 untuk Map/Reloc/Cookie/Imports/Exception
+> (x64)/TLS-manual/Protect/DllMain (M4). Detail yang masih menjadi pekerjaan
+> lanjutan: section mapping via `NtMapViewOfSection` (saat ini copy header +
+> section ke buffer termap host-side), loader lock, shift image, clean data
+> directories, TLS loader-owned, dan SEH x86 — lihat FR-14.
 
 ### 4.8 FR-8 Metode eksekusi: `NtCreateThreadEx`
 
@@ -206,6 +227,10 @@ dan melakukan rollback (free image) bila memungkinkan:
   crash.
 - x86 host → x64 target: tidak didukung (`UnsupportedCrossBitness`).
 
+> **Status:** terimplementasi di v1 (M3). Metode eksekusi tambahan
+> (`SetWindowsHookEx`, `QueueUserAPC`, `KernelCallback`, `FakeVEH`)
+> direncanakan di FR-13.
+
 ### 4.10 FR-10 Manajemen lifetime & hasil
 
 - Semua alokasi remote dibungkus RAII; stub punya pemilik yang jelas.
@@ -229,6 +254,11 @@ struct Options {
   // slot opsi extensible (cloaking dsb. di luar v1)
 };
 
+// Nilai tambahan FR-12/FR-13 (post-v1, belum terimplementasi):
+//   InjectionType: LoadLibraryExW, LdrLoadDll, LdrpLoadDll,
+//                  LdrpLoadDllInternal
+//   ExecutionType: SetWindowsHookEx, QueueUserAPC, KernelCallback, FakeVEH
+
 Result<InjectionResult> inject(std::uint32_t pid,
                                const Image& image,
                                InjectionType method,
@@ -248,6 +278,74 @@ Result<InjectionResult> inject(Process& process,
 - Engine internal templated (`Engine<TraitsX86>`, `Engine<TraitsX64>`) dengan
   dispatch runtime berdasarkan arch target.
 - Build menghasilkan static library `vein` dengan target CMake `vein::vein`.
+
+### 4.12 FR-12 Metode injeksi berbasis loader (post-v1, direncanakan)
+
+Varian metode injeksi yang memanfaatkan loader target alih-alih manual map.
+Semua varian berbagi kontrak hasil v1 (`Result<InjectionResult>` dengan
+`image_base_or_module` = base modul, `module_result` = nilai balik loader)
+dan tetap menolak ketidakcocokan arsitektur dengan `ArchMismatch`.
+
+| Metode | Rencana | Catatan / prasyarat |
+|---|---|---|
+| `LoadLibraryExW` | Loader publik kernel32 dengan flag eksplisit (`LOAD_LIBRARY_SEARCH_SYSTEM32`, `DONT_RESOLVE_DLL_REFERENCES`, `LOAD_LIBRARY_AS_DATAFILE`, …) yang dapat dipilih pemanggil | Paling portabel; path ditulis ke buffer remote. Merupakan perluasan FR-6, bukan metode baru yang berdiri sendiri |
+| `LdrLoadDll` | Export ntdll `LdrLoadDll(SearchPath, DllCharacteristics, ModuleFileName, &BaseAddress)` dipanggil in-target via resolver FR-5 | Butuh `UNICODE_STRING` + `PWSTR` remote yang divalidasi; status `NTSTATUS` dilaporkan di `Error.nt_status` |
+| `LdrpLoadDll` | Fungsi internal ntdll (tidak diekspor), dilokalisasi per-build lewat scan ntdll target | Signature/RVA berubah antar build Windows; harus digate pada TimeDateStamp ntdll target dengan fallback/error eksplisit — tidak boleh menebak alamat |
+| `LdrpLoadDllInternal` | Jalur internal terdalam ntdll yang dipakai `LdrpLoadDll` | Paling rapuh (undocumented, signature berubah); hanya bila signature terverifikasi, fallback wajib |
+
+- Semua varian internal mewajibkan validasi resolusi in-target (PEB/export
+  walk atau pattern scan terbaca-batas di ntdll target, bukan host) dan
+  melaporkan kegagalan resolusi sebagai tahap/error eksplisit, bukan crash.
+- Loader lock target dipegang oleh loader itu sendiri; pemanggil tidak boleh
+  memanggil varian ini dari konteks yang sudah memegang loader lock target
+  (lihat juga FR-14).
+
+### 4.13 FR-13 Metode eksekusi shellcode tambahan (post-v1, direncanakan)
+
+Metode eksekusi adalah cara host memicu `routine(argument)` stub di target.
+Kontrak `BasicExecution` (M3) tetap menjadi acuan: stub menulis `result`,
+`win32_error`, dan `state=Finished` terakhir; host me-reclaim region hanya
+setelah thread yang mengeksekusi tidak lagi mereferensikannya.
+
+| Metode | Rencana | Catatan / risiko |
+|---|---|---|
+| `SetWindowsHookEx` | Pasang hook terbatas (mis. `WH_GETMESSAGE`/`WH_CALLWNDPROC`) dengan proc stub, picu pesan, lalu lepas hook | Butuh thread target dengan message loop berversi GUI; proc harus `UnhookWindowsHookEx` setelah selesai; tidak cocok untuk proses console murni |
+| `QueueUserAPC` | `NtQueueApcThread` ke thread yang alertable/waiting, dengan APC routine = stub | Target harus berada dalam alertable wait; sama seperti hijack, wajib verifikasi thread tidak lagi mengeksekusi stub sebelum free |
+| `KernelCallback` | Picu callback kernel→user (mis. via `NtUserDispatchMessage`/window message) yang diarahkan ke stub | Undocumented (`win32u`); sangat build-sensitive; hanya dengan validasi resolusi per-build dan fallback error |
+| `FakeVEH` | Daftarkan vectored exception handler palsu lalu picu exception terencana sehingga handler (stub) dijalankan oleh dispatcher | Handler harus terverifikasi terdaftar sebelum trigger; exception yang tidak tertangani dengan benar dapat membunuh proses target — jalur aman wajib diuji terpisah |
+
+- Setiap metode baru wajib memenuhi disiplin M3: timeout eksplisit,
+  tidak ada free sebelum thread selesai/terverifikasi keluar dari stub,
+  dan region yang bocor pada timeout didokumentasikan (bukan diam-diam).
+- Kombinasi yang tidak didukung (mis. `QueueUserAPC` pada thread
+  non-alertable, `SetWindowsHookEx` tanpa GUI thread) ditolak dengan error
+  eksplisit, bukan hang.
+
+### 4.14 FR-14 Fitur ManualMap tambahan (post-v1, direncanakan)
+
+Melengkapi pipeline FR-7. Status v1 tercatat per item agar tidak ada klaim
+berlebih.
+
+| Fitur | Rencana | Status v1 |
+|---|---|---|
+| Section mapping | Petakan image via `NtMapViewOfSection`/`NtCreateSection` (file mapping) ketimbang copy host-side | Belum — saat ini copy header + section ke buffer termap host-side |
+| Base relocation | `DIR64` (x64) / `HIGHLOW` (x86); skip bila delta 0 | Terimplementasi (M4) |
+| Imports | Normal + delay import via resolver target; tangani ordinal; validasi batas IAT | Terimplementasi (M4) |
+| Delayed imports | Normalisasi descriptor VA-based → RVA-based host-side, lalu walk in-target | Terimplementasi (M4) |
+| SEH support | x64: `RtlAddFunctionTable`; x86: registrasi frame-based SEH/`RtlAddVectoredExceptionHandler` yang tervalidasi | x64 terimplementasi (M4); x86 konservatif (no-op) — dukungan penuh direncanakan |
+| TLS initialization | Loader-owned: `LdrpHandleTlsData` pada entry ter-link ke loader list + `LdrpTlsList`, callback dijalankan eksplisit | Manual per-thread terimplementasi (M4); loader-owned ditunda (butuh entry ter-link, RVA exact-build di-gate TimeDateStamp, callback tidak dijalankan loader) |
+| Security cookie initialization | Regenerasi `__security_cookie` yang selaras dan tulis ke VA-nya; perbarui field LoadConfig | Terimplementasi (M4) |
+| Loader lock | Pegang `LdrpLoaderLock`/`RtlAcquireLoaderLock` selama tahap yang menyentuh loader state (imports/TLS/entry), lepas sebelum return | Belum — DllMain dijalankan tanpa memegang loader lock target |
+| Shift image | Geser seluruh citra termap (`base + shift`) dengan relokasi diterapkan terhadap base tergeser; berguna untuk menghindari tabrakan alamat | Belum |
+| Clean data directories | Nolkan/bersihkan entri data directory (import, reloc, debug, load config, TLS, …) pada citra termap setelah tahap terkait selesai | Belum — direktori dibiarkan utuh |
+
+- Fitur yang mengubah citra setelah `DllMain` (shift image, clean data
+  directories) harus berjalan setelah `Protect` dan tidak boleh merusak
+  IAT yang sudah ter-resolve atau tabel exception yang terdaftar.
+- Urutan pipeline tetap Map → Reloc → Cookie → Imports → Exception → TLS →
+  Protect → DllMain; fitur baru menyisip sebagai sub-tahap dengan `stage`
+  eksplisit bila memungkinkan (MapStage baru ditambahkan tanpa mengubah
+  nilai numerik tahap lama).
 
 ---
 
@@ -271,6 +369,10 @@ Result<InjectionResult> inject(Process& process,
 | x64 → x86 | ya | ya | ya | ya (WOW64 context) |
 | x86 → x86 | ya | ya | ya | ya |
 | x86 → x64 | ya (region remote low) | ya (image low) | ya | **tidak** — error `UnsupportedCrossBitness` |
+
+Catatan post-v1: matriks untuk metode baru (FR-12/FR-13) menyusul per metode
+saat diimplementasikan; default untuk kombinasi yang belum terverifikasi
+adalah `Unsupported`/`UnsupportedCrossBitness`, bukan asumsi didukung.
 
 ### 5.3 Keamanan & keandalan
 
@@ -340,6 +442,22 @@ Keputusan kunci:
    selesai.
 9. Laporan kegagalan memuat tahap ManualMap dan status spesifik.
 
+### 7.1 Kriteria tambahan post-v1 (direncanakan, FR-12 s.d. FR-14)
+
+10. `LdrLoadDll` berhasil same-arch dan cross-arch yang didukung; varian
+    internal (`LdrpLoadDll`, `LdrpLoadDllInternal`) hanya berjalan bila
+    signature ntdll target terverifikasi (gate TimeDateStamp), selain itu
+    gagal dengan error eksplisit tanpa crash.
+11. Setiap metode eksekusi baru (FR-13) memenuhi disiplin M3: tidak ada
+    UAF stub, timeout perilaku-terdokumentasi, dan thread target utuh
+    (state asli ter-restore / hook terlepas / APC selesai).
+12. ManualMap dengan section mapping, loader lock, shift image, dan clean
+    data directories menghasilkan citra yang fungsional sama dengan jalur
+    v1 (fixture test ll/mm tetap lulus), tanpa residu RWX.
+13. SEH x86 dan TLS loader-owned terverifikasi dengan fixture khusus
+    (exception tertangani, TLS thread lain ikut terisi) sebelum dinyatakan
+    didukung.
+
 ---
 
 ## 8. Milestone
@@ -353,6 +471,9 @@ Keputusan kunci:
 | M4 | Injeksi: LoadLibraryX + seluruh tahap ManualMap + rollback; parser PE32/PE32+ | Integration test injeksi |
 | M5 | Facade publik, options, dokumentasi | API `vein::inject` stabil |
 | M6 | Hardening: stress test, failure-path test, dokumentasi akhir | Kriteria penerimaan terpenuhi |
+| M7 | Metode injeksi loader: `LoadLibraryExW` (flag), `LdrLoadDll`; internal `LdrpLoadDll`/`LdrpLoadDllInternal` ter-gate | Integration test loader |
+| M8 | Metode eksekusi tambahan: `QueueUserAPC`, `SetWindowsHookEx`, `KernelCallback`, `FakeVEH` | Integration test eksekusi baru |
+| M9 | Fitur ManualMap tambahan: section mapping, loader lock, shift image, clean data directories, TLS loader-owned, SEH x86 | Integration test ManualMap lanjutan |
 
 ---
 
@@ -365,6 +486,9 @@ Keputusan kunci:
 | Keterbatasan pointer 32-bit host saat mengakses target x64 >4 GB | Fitur gagal senyap | Kebijakan alokasi low + validasi alamat + error `RemoteAddressOutOfRange` |
 | Thread hijack mengganggu thread kritis | Target crash | Kriteria seleksi thread + rollback + verifikasi RIP/EIP sebelum free |
 | Perbedaan model exception SEH x86 vs x64 | Exception x86 tidak lengkap | Dokumentasikan dukungan konservatif; uji terpisah |
+| API internal ntdll (`LdrpLoadDll`, `LdrpLoadDllInternal`, `LdrpHandleTlsData`) berubah antar build Windows | RVA/signature salah → crash target | Gate TimeDateStamp ntdll target + validasi prologue; fallback manual/error eksplisit; tidak pernah menebak alamat |
+| Metode eksekusi non-thread (`SetWindowsHookEx`, `KernelCallback`, `FakeVEH`) bergantung GUI-thread / undocumented callback / exception terpicu | Hang, proses target mati, atau stub UAF | Prasyarat terverifikasi sebelum trigger; timeout + quarantine (tidak free) pada keraguan; uji terisolasi per metode |
+| Clean data directories / shift image menyentuh citra setelah DllMain | Merusak IAT/tabel exception yang sudah terdaftar | Jalankan setelah Protect; jangan sentuh direktori yang masih direferensikan runtime; verifikasi fixture |
 
 ---
 
@@ -383,6 +507,8 @@ Keputusan kunci:
   dan ditambah `pe_load_config.hpp`.
 - Engine injeksi (codegen + remote stub) menyusul pada milestone M2–M4; saat ini
   `vein::inject` mengembalikan `ErrorCode::Unsupported` setelah validasi.
+- **Status v1 akhir (M6):** seluruh scope v1 selesai (M0–M6). Fitur post-v1
+  FR-12 s.d. FR-14 (M7–M9) ditambahkan kemudian; lihat §4.12–§4.14.
 
 ## 12. Catatan Implementasi (M1, 2026-12-18)
 
