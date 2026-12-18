@@ -44,7 +44,7 @@ struct SystemProcessInformation
 {
   std::uint32_t NextEntryOffset{0};
   std::uint32_t NumberOfThreads{0};
-  std::uint8_t Reserved1[8]{};
+  std::int64_t Reserved1[3]{};  // LARGE_INTEGER[3] (24 bytes on both x86 and x64)
   std::int64_t CreateTime{0};
   std::int64_t UserTime{0};
   std::int64_t KernelTime{0};
@@ -80,5 +80,14 @@ struct SystemProcessInformation
 };
 
 inline constexpr std::uint32_t kSystemProcessInformation = 5;  // SYSTEM_INFORMATION_CLASS
+
+// Layout guards for the snapshot parser (must match SYSTEM_PROCESS_INFORMATION).
+// Threads offset: 256 on x64, 184 on x86. UniqueProcessId: 80 on x64, 68 on x86.
+static_assert(
+    offsetof(SystemProcessInformation, Threads) == (sizeof(void*) == 8 ? 256u : 184u),
+    "SystemProcessInformation::Threads offset drift");
+static_assert(
+    offsetof(SystemProcessInformation, UniqueProcessId) == (sizeof(void*) == 8 ? 80u : 68u),
+    "SystemProcessInformation::UniqueProcessId offset drift");
 
 }  // namespace vein::nt

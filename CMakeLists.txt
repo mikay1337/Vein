@@ -34,6 +34,7 @@ target_sources(
     src/pe/image.cpp
     src/process/process.cpp
     src/process/memory.cpp
+    src/process/snapshot.cpp
     src/vein.cpp
 )
 
@@ -56,4 +57,8 @@ if(VEIN_BUILD_TESTS)
   add_executable(vein_pe_test tests/pe_test.cpp)
   target_link_libraries(vein_pe_test PRIVATE vein)
   add_test(NAME vein_pe_test COMMAND vein_pe_test)
+
+  add_executable(vein_foundation_test tests/foundation_test.cpp)
+  target_link_libraries(vein_foundation_test PRIVATE vein)
+  add_test(NAME vein_foundation_test COMMAND vein_foundation_test)
 endif()

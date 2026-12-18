@@ -1,0 +1,155 @@
+#include <Windows.h>
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+#include "vein/core/result.hpp"
+#include "vein/nt/ntdll.hpp"
+#include "vein/process/memory.hpp"
+#include "vein/process/process.hpp"
+#include "vein/process/snapshot.hpp"
+
+namespace
+{
+
+bool test_result()
+{
+  auto ok = vein::Result<int>::ok(42);
+  if (!ok || !ok.success() || ok.value() != 42)
+    return false;
+
+  auto err = vein::Result<int>::err(vein::ErrorCode::Timeout, "timed out");
+  if (err.success() || err.error().code != vein::ErrorCode::Timeout)
+    return false;
+
+  auto void_ok = vein::Result<void>::ok();
+  if (!void_ok.success())
+    return false;
+
+  auto void_err = vein::Result<void>::err(vein::Error{vein::ErrorCode::RemoteError, "x", -1, 5, 3});
+  if (void_err.success() || void_err.error().stage != 3 || void_err.error().nt_status != -1)
+    return false;
+  return true;
+}
+
+bool test_ntdll_resolver()
+{
+  const auto& ntdll = vein::nt::get_ntdll();
+  if (!ntdll.valid())
+    return false;
+  return ntdll.query_system_information != nullptr && ntdll.read_virtual_memory != nullptr &&
+         ntdll.write_virtual_memory != nullptr && ntdll.allocate_virtual_memory != nullptr &&
+         ntdll.protect_virtual_memory != nullptr && ntdll.free_virtual_memory != nullptr &&
+         ntdll.create_thread_ex != nullptr;
+}
+
+bool test_process_and_snapshot()
+{
+  const std::uint32_t pid = ::GetCurrentProcessId();
+  auto process = vein::Process::open(pid);
+  if (!process)
+    return false;
+  if (process.value().pid() != pid || !process.value().valid())
+    return false;
+  if (process.value().arch() == vein::Arch::Unknown)
+    return false;
+
+  // Remote memory against self: allocate, write, read back, protect, free.
+  vein::RemoteMemory memory(process.value());
+  auto alloc = memory.allocate(0, 0x1000, PAGE_READWRITE);
+  if (!alloc)
+    return false;
+  const std::uintptr_t base = alloc.value();
+
+  std::uint32_t pattern = 0xDEADBEEFu;
+  if (!memory.write(base, &pattern, sizeof(pattern)))
+    return false;
+  std::uint32_t readback = 0;
+  if (!memory.read(base, &readback, sizeof(readback)))
+    return false;
+  if (readback != pattern)
+    return false;
+
+  auto old_protect = memory.protect(base, 0x1000, PAGE_READONLY);
+  if (!old_protect)
+    return false;
+
+  if (!memory.free(base))
+    return false;
+
+  // Snapshot must contain at least this process.
+  auto snapshot = vein::ProcessesSnapshot::capture();
+  if (!snapshot)
+    return false;
+  const auto* self = snapshot.value().find_process(pid);
+  if (self == nullptr)
+    return false;
+  if (self->pid != pid)
+    return false;
+  return true;
+}
+
+bool test_rejects_bad_inputs()
+{
+  auto bad_pid = vein::Process::open(0);
+  if (bad_pid.success())
+    return false;
+
+  auto process = vein::Process::open(::GetCurrentProcessId());
+  if (!process)
+    return false;
+  vein::RemoteMemory memory(process.value());
+
+  // Zero-size allocation is rejected without touching the target.
+  auto zero = memory.allocate(0, 0, PAGE_READWRITE);
+  if (zero.success())
+    return false;
+
+  // Null buffer with non-zero size is rejected.
+  auto bad_read = memory.read(0x1000, nullptr, 16);
+  if (bad_read.success())
+    return false;
+  auto bad_write = memory.write(0x1000, nullptr, 16);
+  if (bad_write.success())
+    return false;
+  return true;
+}
+
+bool test_handle_raii()
+{
+  HANDLE raw = ::OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, ::GetCurrentProcessId());
+  if (raw == nullptr)
+    return true;  // environment quirk; nothing to assert
+  {
+    vein::UniqueHandle handle = vein::make_unique_handle(raw);
+    if (handle.get() != raw)
+      return false;
+  }  // handle closed here; just ensure no crash / double close semantics.
+  return true;
+}
+
+}  // namespace
+
+int main()
+{
+  bool ok = true;
+  auto run = [&ok](const char* name, bool (*fn)()) {
+    const bool passed = fn();
+    std::fprintf(stderr, "%s: %s\n", name, passed ? "PASS" : "FAIL");
+    ok &= passed;
+  };
+  run("test_result", &test_result);
+  run("test_ntdll_resolver", &test_ntdll_resolver);
+  run("test_process_and_snapshot", &test_process_and_snapshot);
+  run("test_rejects_bad_inputs", &test_rejects_bad_inputs);
+  run("test_handle_raii", &test_handle_raii);
+  if (!ok)
+  {
+    std::fprintf(stderr, "foundation_test FAILED\n");
+    return 1;
+  }
+  std::fprintf(stdout, "foundation_test OK\n");
+  return 0;
+}

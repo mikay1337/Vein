@@ -383,3 +383,15 @@ Keputusan kunci:
   dan ditambah `pe_load_config.hpp`.
 - Engine injeksi (codegen + remote stub) menyusul pada milestone M2–M4; saat ini
   `vein::inject` mengembalikan `ErrorCode::Unsupported` setelah validasi.
+
+## 12. Catatan Implementasi (M1, 2026-12-18)
+
+- Fondasi selesai dan terverifikasi di kedua build host (x64 dan x86): `Result/Error`
+  (dengan field `stage`), RAII `Handle`, resolver ntdll dinamis, `Process` + deteksi
+  arsitektur, `RemoteMemory` (termasuk kebijakan low-allocation <4 GiB), dan
+  `ProcessesSnapshot` tervalidasi berbasis `NtQuerySystemInformation`.
+- Typedef fungsi NT memakai `__stdcall` + `ULONG_PTR`/`SIZE_T` host-width agar host
+  x86 tidak fast-fail akibat mismatch cleanup stack.
+- Layout `SYSTEM_PROCESS_INFORMATION` dijaga `static_assert` (UniqueProcessId:
+  80/x64, 68/x86; Threads: 256/x64, 184/x86; `Reserved1` = `LARGE_INTEGER[3]`).
+- Unit test fondasi (`vein_foundation_test`) lulus di x64 dan x86.

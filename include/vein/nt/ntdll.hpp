@@ -13,15 +13,20 @@ namespace vein::nt
 
 struct Ntdll
 {
-  using NtQuerySystemInformationFn = NtStatus (*)(std::uint32_t, void*, std::uint32_t, std::uint32_t*);
-  using NtReadVirtualMemoryFn = NtStatus (*)(HANDLE, const void*, void*, std::size_t, std::size_t*);
-  using NtWriteVirtualMemoryFn = NtStatus (*)(HANDLE, void*, const void*, std::size_t, std::size_t*);
-  using NtAllocateVirtualMemoryFn = NtStatus (*)(HANDLE, void**, std::uintptr_t, std::size_t*, std::uint32_t, std::uint32_t);
-  using NtProtectVirtualMemoryFn = NtStatus (*)(HANDLE, void**, std::size_t*, std::uint32_t, std::uint32_t*);
-  using NtFreeVirtualMemoryFn = NtStatus (*)(HANDLE, void**, std::size_t*, std::uint32_t);
-  using NtCreateThreadExFn = NtStatus (*)(HANDLE*, DWORD, void*, HANDLE, void*, void*, DWORD, std::size_t,
-                                          std::size_t, std::size_t, void*);
-  using NtOpenProcessFn = NtStatus (*)(HANDLE*, DWORD, void*);
+  // All NT entry points use stdcall (__stdcall): on x86 the callee cleans the
+  // stack by the parameter byte count, so the typedefs must carry __stdcall
+  // (and host-sized ULONG_PTR) or x86 hosts fast-fail on the return mismatch.
+  using NtQuerySystemInformationFn = NtStatus(__stdcall*)(ULONG, void*, ULONG, ULONG*);
+  using NtReadVirtualMemoryFn = NtStatus(__stdcall*)(HANDLE, const void*, void*, SIZE_T, SIZE_T*);
+  using NtWriteVirtualMemoryFn = NtStatus(__stdcall*)(HANDLE, void*, const void*, SIZE_T, SIZE_T*);
+  using NtAllocateVirtualMemoryFn =
+      NtStatus(__stdcall*)(HANDLE, PVOID*, ULONG_PTR, PSIZE_T, ULONG, ULONG);
+  using NtProtectVirtualMemoryFn =
+      NtStatus(__stdcall*)(HANDLE, PVOID*, PSIZE_T, ULONG, PULONG);
+  using NtFreeVirtualMemoryFn = NtStatus(__stdcall*)(HANDLE, PVOID*, PSIZE_T, ULONG);
+  using NtCreateThreadExFn = NtStatus(__stdcall*)(PHANDLE, ACCESS_MASK, PVOID, HANDLE, PVOID, PVOID, ULONG,
+                                                  SIZE_T, SIZE_T, SIZE_T, PVOID);
+  using NtOpenProcessFn = NtStatus(__stdcall*)(PHANDLE, ACCESS_MASK, void*);  // POBJECT_ATTRIBUTES*
 
   HMODULE module{nullptr};
 
