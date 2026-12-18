@@ -1,0 +1,313 @@
+# Vein
+
+A standalone Windows DLL-injection library for x86/x64: `LoadLibraryX` and
+full `ManualMap` (relocations, security cookie, imports/delay-imports,
+exception table, TLS, per-section protection, `DllMain`), executed via
+`NtCreateThreadEx` or `ThreadHijack`, including cross-bitness host→target
+combinations. No dependency on `InsomniaCore`; only the Windows SDK/ntdll
+and `asmjit`.
+
+- Windows 10/11, MSVC, C++20
+- Build targets: Win32 (x86) and x64 hosts
+- Single public include: `<vein/vein.hpp>`
+- Static library target: `vein::vein`
+
+## Building
+
+```powershell
+cmake -S . -B out/x64 -A x64
+cmake --build out/x64 --config Release
+
+cmake -S . -B out/x86 -A Win32
+cmake --build out/x86 --config Release
+
+ctest --test-dir out/x64 -C Release   # 6/6
+ctest --test-dir out/x86 -C Release   # 6/6
+```
+
+Options: `-DVEIN_BUILD_TESTS=ON` (default), `-DVEIN_USE_SYSTEM_ASMJIT=ON`
+to use a system asmjit instead of the pinned FetchContent copy.
+
+Linking from CMake:
+
+```cmake
+target_link_libraries(my_tool PRIVATE vein::vein)
+```
+
+## Quick start
+
+```cpp
+#include <cstdio>
+
+#include "vein/vein.hpp"
+
+int main(int argc, char** argv)
+{
+  if (argc < 3)
+  {
+    std::printf("usage: %s <pid> <dll>\n", argv[0]);
+    return 1;
+  }
+  const std::uint32_t pid = static_cast<std::uint32_t>(std::atoi(argv[1]));
+
+  auto image = vein::Image::load_file(argv[2]);
+  if (!image)
+  {
+    std::printf("load failed: %s\n", image.error().message.c_str());
+    return 1;
+  }
+
+  vein::Options options{};
+  options.timeout = std::chrono::milliseconds{5000};
+
+  auto result = vein::inject(pid, image.value(), vein::InjectionType::ManualMap,
+                             vein::ExecutionType::NtCreateThreadEx, options);
+  if (!result)
+  {
+    const auto& e = result.error();
+    std::printf("inject failed: %s (code %u, stage %u, nt_status 0x%08X)\n",
+                e.message.c_str(), static_cast<unsigned>(e.code),
+                static_cast<unsigned>(e.stage),
+                static_cast<unsigned>(e.nt_status));
+    return 1;
+  }
+
+  std::printf("mapped base = 0x%llX, DllMain BOOL = %lld\n",
+              static_cast<unsigned long long>(result.value().image_base_or_module),
+              static_cast<long long>(result.value().module_result));
+  return 0;
+}
+```
+
+## Public API
+
+All types live in namespace `vein` and are reachable from `<vein/vein.hpp>`
+(+ `<vein/process/memory.hpp>` / `<vein/process/snapshot.hpp>` for the
+helpers below). No exceptions are thrown for runtime errors; every fallible
+operation returns `Result<T>` with an `Error` on failure.
+
+### `vein::inject`
+
+```cpp
+Result<InjectionResult> inject(std::uint32_t pid, const Image& image,
+                               InjectionType method, ExecutionType executor,
+                               const Options& options = {});
+
+Result<InjectionResult> inject(Process& process, const Image& image,
+                               InjectionType method, ExecutionType executor,
+                               const Options& options = {});
+```
+
+Validates image/target architecture match, the DLL is a DLL, and options
+(see `Options`); then dispatches to `LoadLibraryX` or `ManualMap`. The PID
+overload opens the process with the minimal rights needed
+(create thread, query, VM operation/read/write, suspend/resume) and closes
+it when the call returns; use the `Process&` overload to reuse an open
+handle across multiple injections.
+
+### Enums
+
+```cpp
+enum class InjectionType : std::uint8_t { LoadLibraryX = 0, ManualMap = 1 };
+enum class ExecutionType : std::uint8_t { NtCreateThreadEx = 0, ThreadHijack = 1 };
+enum class Arch : std::uint8_t { Unknown = 0, X86 = 1, X64 = 2 };
+```
+
+### `Options`
+
+```cpp
+struct Options
+{
+  std::chrono::milliseconds timeout{5000};  // wait for the remote stub
+  std::uintptr_t dllmain_reserved{0};       // lpReserved for DllMain
+  std::uint32_t flags{0};                   // reserved; none defined in v1
+};
+```
+
+- `timeout` — how long `inject` waits for the in-target stub to finish.
+  Negative values are rejected with `ErrorCode::InvalidArgument`. On
+  timeout the error code is `ErrorCode::Timeout` and the deployed stub
+  region is intentionally left allocated (the executing thread may still
+  reference it); `InjectionResult::timed_out` is set when a result is
+  returned despite the timeout.
+- `dllmain_reserved` — `lpReserved` passed to `DllMain(DLL_PROCESS_ATTACH)`
+  during ManualMap.
+- `flags` — extension slot. No bits are defined in v1; any non-zero value
+  is rejected with `ErrorCode::Unsupported` so unknown options fail loudly
+  instead of being silently ignored.
+
+### `InjectionResult`
+
+Returned on success. On failure the caller gets `Result::err(Error)`
+instead; see the error contract below.
+
+| Field | Meaning |
+|---|---|
+| `image_base_or_module` | Mapped base (ManualMap) or `HMODULE` from `LoadLibraryW` (LoadLibraryX) |
+| `module_result` | Raw `DllMain` BOOL return (ManualMap); same `HMODULE` as above (LoadLibraryX) |
+| `win32_error` | Target-side last error captured by the execution stub |
+| `stage` | Final `MapStage` reached; `MapStage::None` for LoadLibraryX |
+| `timed_out` | `true` if execution timed out (see `Options::timeout`) |
+| `remote_alloc_base` / `remote_alloc_size` | The target allocation this result describes: the mapped image — **still allocated, owned by the caller** (ManualMap, free it with `VirtualFree`/`RemoteMemory::free` when done); the path buffer, already freed after the call (LoadLibraryX, diagnostic only) |
+
+### `Result<T>` / `Error` / `ErrorCode` / `MapStage`
+
+```cpp
+template <class T>
+class Result
+{
+  static auto ok(T value) -> Result;
+  static auto err(Error error) -> Result;
+  static auto err(ErrorCode code, std::string message) -> Result;
+  [[nodiscard]] auto success() const noexcept -> bool;
+  [[nodiscard]] explicit operator bool() const noexcept;
+  [[nodiscard]] auto value() const -> const T&;   // valid only on success
+  [[nodiscard]] auto value() -> T&;
+  [[nodiscard]] auto error() const -> const Error&;
+};
+
+struct Error
+{
+  ErrorCode code{ErrorCode::Ok};
+  std::string message{};
+  std::int32_t nt_status{0};    // NTSTATUS from the failing operation (0 == none)
+  std::uint32_t win32_error{0}; // Win32 error when available
+  MapStage stage{MapStage::None};
+};
+```
+
+`ErrorCode`: `Ok`, `InvalidArgument`, `FileNotFound`, `InvalidImage`,
+`ArchMismatch`, `ProcessNotFound`, `AccessDenied`, `Unsupported`,
+`UnsupportedCrossBitness`, `RemoteError`, `RemoteAddressOutOfRange`,
+`OutOfBounds`, `Timeout`, `InternalError`.
+
+`MapStage` — ManualMap pipeline position (also reported in
+`InjectionResult::stage` on success, `MapStage::Done`):
+
+`None` → `Map` (allocate + copy) → `Reloc` (DIR64/HIGHLOW) → `Cookie`
+(__security_cookie) → `Imports` (normal + delay) → `Exception`
+(x64 `RtlAddFunctionTable`; x86 no-op) → `Tls` (template + callbacks) →
+`Protect` (per-section protections) → `DllMain` (DLL_PROCESS_ATTACH) →
+`Done`.
+
+On failure `Error.stage` carries the stage that failed, `Error.nt_status`
+the shellcode-written NTSTATUS, and `Error.win32_error` the target-side
+last error when available (e.g. a FALSE `DllMain` reports stage `DllMain`
+with `nt_status` `0xC0000184` `STATUS_DLL_INIT_FAILED`).
+
+### `Image`
+
+```cpp
+class Image
+{
+  static auto load_file(const std::filesystem::path& path) -> Result<Image>;
+  static auto from_memory(std::span<const std::uint8_t> data) -> Result<Image>;
+
+  [[nodiscard]] auto source_path() const noexcept -> const std::filesystem::path&;
+  [[nodiscard]] auto arch() const noexcept -> Arch;
+  [[nodiscard]] auto bytes() const noexcept -> std::span<const std::uint8_t>;
+  [[nodiscard]] auto image_base() const noexcept -> std::uint64_t;
+  [[nodiscard]] auto size_of_image() const noexcept -> std::uint64_t;
+  [[nodiscard]] auto size_of_headers() const noexcept -> std::uint32_t;
+  [[nodiscard]] auto entry_point_rva() const noexcept -> std::uint32_t;
+  [[nodiscard]] auto sections() const noexcept -> const std::vector<SectionInfo>&;
+  [[nodiscard]] auto directory(std::uint32_t id) const noexcept -> DirectoryInfo;
+  [[nodiscard]] auto is_dll() const noexcept -> bool;
+};
+```
+
+Owns the raw PE bytes and validates them (DOS/NT headers, section table,
+data directories) before use; truncated/corrupt inputs are rejected with
+`ErrorCode::InvalidImage`. `load_file` remembers the source path —
+required by `LoadLibraryX` (the target loads by path) and ignored by
+`ManualMap` (bytes only). A memory-built image used with `LoadLibraryX`
+fails with `InvalidImage`.
+
+### `Process`
+
+```cpp
+class Process
+{
+  static auto open(std::uint32_t pid, std::uint32_t access = 0) -> Result<Process>;
+  [[nodiscard]] auto handle() const noexcept -> HANDLE;
+  [[nodiscard]] auto pid() const noexcept -> std::uint32_t;
+  [[nodiscard]] auto arch() const noexcept -> Arch;
+  [[nodiscard]] auto valid() const noexcept -> bool;
+  auto detach() noexcept -> UniqueHandle;
+};
+
+auto process_arch(HANDLE handle) -> Arch;
+```
+
+RAII owner of the target handle. `open(pid, 0)` requests
+`CREATE_THREAD | QUERY_INFORMATION | VM_OPERATION | VM_READ | VM_WRITE |
+SUSPEND_RESUME`; pid 0 is rejected with `InvalidArgument`, and
+`OpenProcess` failures map `ERROR_ACCESS_DENIED` → `AccessDenied`, anything
+else → `ProcessNotFound`. Architecture is detected via `IsWow64Process2`
+with `IsWow64Process` fallback.
+
+### `RemoteMemory` (`<vein/process/memory.hpp>`)
+
+```cpp
+class RemoteMemory
+{
+  explicit RemoteMemory(const Process& process) noexcept;
+  auto read(std::uintptr_t address, void* buffer, std::size_t size) const -> Result<void>;
+  auto write(std::uintptr_t address, const void* buffer, std::size_t size) const -> Result<void>;
+  auto allocate(std::uintptr_t preferred_base, std::size_t size, std::uint32_t protect) const -> Result<std::uintptr_t>;
+  auto allocate_low(std::size_t size, std::uint32_t protect) const -> Result<std::uintptr_t>;
+  auto protect(std::uintptr_t address, std::size_t size, std::uint32_t new_protect) const -> Result<std::uint32_t>;
+  auto free(std::uintptr_t address) const -> Result<void>;
+  [[nodiscard]] auto requires_low_addresses() const noexcept -> bool;
+};
+```
+
+Target-width helpers over ntdll. `allocate_low` keeps the region below
+4 GiB (required for x86 targets and 32-bit hosts addressing x64 targets);
+out-of-range addresses are rejected instead of truncated.
+
+### `ProcessesSnapshot` (`<vein/process/snapshot.hpp>`)
+
+```cpp
+class ProcessesSnapshot
+{
+  static auto capture() -> Result<ProcessesSnapshot>;
+  [[nodiscard]] auto entries() const noexcept -> const std::vector<ProcessSnapshotInfo>&;
+  [[nodiscard]] auto find_process(std::uint32_t pid) const noexcept -> const ProcessSnapshotInfo*;
+  [[nodiscard]] auto find_process_by_name(std::wstring_view name) const noexcept -> const ProcessSnapshotInfo*;
+};
+```
+
+Validated enumeration of all processes/threads
+(`NtQuerySystemInformation`); malformed buffers yield an error, never UB.
+
+## Cross-bitness matrix
+
+| Host → Target | LoadLibraryX | ManualMap | NtCreateThreadEx | ThreadHijack |
+|---|---|---|---|---|
+| x64 → x64 | yes | yes | yes | yes |
+| x64 → x86 | yes | yes | yes | yes (WOW64 context) |
+| x86 → x86 | yes | yes | yes | yes |
+| x86 → x64 | yes (low regions) | yes (low image) | yes | **no** — `ErrorCode::UnsupportedCrossBitness` |
+
+Image arch must match target arch (`ErrorCode::ArchMismatch` otherwise).
+
+## Limitations
+
+- ManualMap TLS is **injection-thread scoped**: the stub installs the TLS
+  block in the executing thread's slot, runs callbacks + `DllMain`, then
+  clears the slot and frees the block. Mapped-image `__declspec(thread)`
+  variables are therefore only guaranteed during the injection itself
+  (same limitation as the legacy loader); loader-owned TLS via
+  `LdrpHandleTlsData` is not implemented.
+- No cloaking flags (`Options::flags`) in v1 — header erasing, PEB unlink,
+  name scrambling, etc. are not available; unknown flag bits are rejected.
+- x86 ManualMap exception support is conservative (no `RUNTIME_FUNCTION`
+  registration, matching SEH-less x86 semantics).
+
+## Internals
+
+Not part of the stable API: `vein::codegen` (asmjit module system,
+in-target PEB/export resolver, ManualMap shellcode), `vein::remote`
+(deployment/execution engine), `vein::nt` (dynamic ntdll resolver). See
+`docs/PRD.md` for the design and milestone notes (M0–M6).
