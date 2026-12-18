@@ -41,6 +41,7 @@ void check(bool cond, const char* what)
     std::printf("  [FAIL] %s\n", what);
     ++g_failures;
   }
+  std::fflush(stdout);
 }
 
 auto exe_dir() -> std::filesystem::path
@@ -158,6 +159,81 @@ void test_load_library_x(vein::Process& self)
   check(fn != nullptr, "GetProcAddress(magic_value) resolves");
   if (fn != nullptr)
     check(fn() == 0x4D414749u, "magic_value() == 0x4D414749");
+}
+
+void test_loader_variants(vein::Process& self)
+{
+  std::printf("[loader] LoadLibraryExW + LdrLoadDll (M7)\n");
+  const auto path = exe_dir() / "vein_fixture_native.dll";
+  auto img = vein::Image::load_file(path);
+  check(img.success(), "fixture image loads");
+  if (!img)
+    return;
+
+  // LoadLibraryExW with no flags: same result contract as LoadLibraryX.
+  {
+    auto res = vein::inject(self, img.value(), vein::InjectionType::LoadLibraryExW,
+                            vein::ExecutionType::NtCreateThreadEx);
+    check(res.success(), "LoadLibraryExW inject succeeds");
+    if (res)
+    {
+      check(res.value().image_base_or_module != 0, "LoadLibraryExW returned non-null module");
+      const auto mod = reinterpret_cast<HMODULE>(res.value().image_base_or_module);
+      const auto fn = reinterpret_cast<FnU32>(::GetProcAddress(mod, "magic_value"));
+      check(fn != nullptr && fn() == 0x4D414749u, "LoadLibraryExW module exports work");
+    }
+    else
+    {
+      std::printf("    error: %s (code %u)\n", res.error().message.c_str(), static_cast<unsigned>(res.error().code));
+    }
+  }
+
+  // LoadLibraryExW with a search flag: still loads by absolute path.
+  {
+    vein::Options opts{};
+    opts.load_flags = static_cast<std::uint32_t>(vein::LoadLibraryFlag::SearchApplicationDir);
+    auto res = vein::inject(self, img.value(), vein::InjectionType::LoadLibraryExW,
+                            vein::ExecutionType::NtCreateThreadEx, opts);
+    check(res.success(), "LoadLibraryExW(SEARCH_APPLICATION_DIR) succeeds");
+  }
+
+  // LdrLoadDll: NTSTATUS-driven; base via result slot.
+  {
+    auto res = vein::inject(self, img.value(), vein::InjectionType::LdrLoadDll,
+                            vein::ExecutionType::NtCreateThreadEx);
+    check(res.success(), "LdrLoadDll inject succeeds");
+    if (res)
+    {
+      check(res.value().image_base_or_module != 0, "LdrLoadDll returned non-null base");
+      const std::uintptr_t base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
+      // The loader-registered image's export must resolve like LoadLibraryX.
+      const auto fn = reinterpret_cast<FnU32>(::GetProcAddress(reinterpret_cast<HMODULE>(base), "magic_value"));
+      check(fn != nullptr && fn() == 0x4D414749u, "LdrLoadDll module exports work");
+    }
+    else
+    {
+      std::printf("    error: %s (code %u nt 0x%08X)\n", res.error().message.c_str(),
+                  static_cast<unsigned>(res.error().code), static_cast<unsigned>(res.error().nt_status));
+    }
+  }
+
+  // Internal variants: gated off (no guessed RVAs) -> explicit Unsupported.
+  for (const auto method : {vein::InjectionType::LdrpLoadDll, vein::InjectionType::LdrpLoadDllInternal})
+  {
+    auto res = vein::inject(self, img.value(), method, vein::ExecutionType::NtCreateThreadEx);
+    check(!res.success() && res.error().code == vein::ErrorCode::Unsupported,
+          "internal loader variant rejected with Unsupported");
+  }
+
+  // Unknown load_flags bits are rejected before any target access.
+  {
+    vein::Options opts{};
+    opts.load_flags = 0x00010000u;  // not a LOAD_LIBRARY_* bit
+    auto res = vein::inject(self, img.value(), vein::InjectionType::LoadLibraryExW,
+                            vein::ExecutionType::NtCreateThreadEx, opts);
+    check(!res.success() && res.error().code == vein::ErrorCode::InvalidArgument,
+          "unknown load_flags rejected with InvalidArgument");
+  }
 }
 
 void test_manual_map_same_arch(vein::Process& self)
@@ -350,6 +426,8 @@ int main(int argc, char** argv)
     return 1;
   }
 
+  if (only == "loader" || only.empty())
+    test_loader_variants(self.value());
   if (only == "ll" || only.empty())
     test_load_library_x(self.value());
   if (only == "mm" || only.empty())

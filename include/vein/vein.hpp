@@ -11,10 +11,34 @@
 namespace vein
 {
 
+// dwFlags for InjectionType::LoadLibraryExW (Options::load_flags). Values
+// mirror the Win32 LOAD_LIBRARY_* / DONT_RESOLVE_DLL_REFERENCES constants.
+enum class LoadLibraryFlag : std::uint32_t
+{
+  None = 0,
+  DontResolveDllReferences = 0x00000001,            // DONT_RESOLVE_DLL_REFERENCES
+  AsDataFile = 0x00000002,                          // LOAD_LIBRARY_AS_DATAFILE
+  AsImageResource = 0x00000020,                     // LOAD_LIBRARY_AS_IMAGE_RESOURCE
+  AsDataFileExclusive = 0x00000040,                 // LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE
+  RequireSignedTarget = 0x00000080,                 // LOAD_LIBRARY_REQUIRE_SIGNED_TARGET
+  SearchDllLoadDir = 0x00000100,                    // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
+  SearchApplicationDir = 0x00000200,                // LOAD_LIBRARY_SEARCH_APPLICATION_DIR
+  SearchUserDirs = 0x00000400,                      // LOAD_LIBRARY_SEARCH_USER_DIRS
+  SearchSystem32 = 0x00000800,                      // LOAD_LIBRARY_SEARCH_SYSTEM32
+  SearchDefaultDirs = 0x00001000,                   // LOAD_LIBRARY_SEARCH_DEFAULT_DIRS
+  SafeCurrentDirs = 0x00002000,                     // LOAD_LIBRARY_SAFE_CURRENT_DIRS
+  SearchSystem32NoForwarder = 0x00004000,           // LOAD_LIBRARY_SEARCH_SYSTEM32_NO_FORWARDER
+  OsIntegrityContinuity = 0x00008000,               // LOAD_LIBRARY_OS_INTEGRITY_CONTINUITY
+};
+
 enum class InjectionType : std::uint8_t
 {
-  LoadLibraryX = 0,
-  ManualMap = 1,
+  LoadLibraryX = 0,       // kernel32 LoadLibraryW via in-target resolver (v1)
+  ManualMap = 1,          // full manual mapping pipeline (v1)
+  LoadLibraryExW = 2,     // kernel32 LoadLibraryExW with Options::load_flags (M7)
+  LdrLoadDll = 3,         // ntdll LdrLoadDll via in-target resolver (M7)
+  LdrpLoadDll = 4,        // internal ntdll loader API (M7: gated, Unsupported until resolvable)
+  LdrpLoadDllInternal = 5 // innermost internal ntdll loader API (M7: gated, Unsupported until resolvable)
 };
 
 enum class ExecutionType : std::uint8_t

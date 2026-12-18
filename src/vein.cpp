@@ -23,7 +23,10 @@ auto inject(Process& process, const Image& image, InjectionType method, Executio
 
   if (options.flags != 0)
     return Result<InjectionResult>::err(ErrorCode::Unsupported,
-                                        "unknown Options.flags bits set (no option flags are defined in v1)");
+                                        "unknown Options.flags bits set (no option flags are defined yet)");
+  if (options.load_flags & ~0x0000FE7Fu)
+    return Result<InjectionResult>::err(ErrorCode::InvalidArgument,
+                                        "unknown Options.load_flags bits set (not a LOAD_LIBRARY_* flag)");
   if (options.timeout.count() < 0)
     return Result<InjectionResult>::err(ErrorCode::InvalidArgument, "Options.timeout must be non-negative");
 
@@ -48,9 +51,28 @@ auto inject(Process& process, const Image& image, InjectionType method, Executio
   const remote::ExecutionMethod exec_method =
       executor == ExecutionType::ThreadHijack ? remote::ExecutionMethod::ThreadHijack
                                                : remote::ExecutionMethod::NtCreateThreadEx;
-  if (method == InjectionType::LoadLibraryX)
-    return detail::inject_load_library(process, image, exec_method, options);
-  return detail::inject_manual_map(process, image, exec_method, options);
+  switch (method)
+  {
+    case InjectionType::LoadLibraryX:
+      return detail::inject_load_library(process, image, exec_method, options);
+    case InjectionType::ManualMap:
+      return detail::inject_manual_map(process, image, exec_method, options);
+    case InjectionType::LoadLibraryExW:
+      return detail::inject_loader(process, image, detail::LoaderKind::LoadLibraryExW, exec_method, options);
+    case InjectionType::LdrLoadDll:
+      return detail::inject_loader(process, image, detail::LoaderKind::LdrLoadDll, exec_method, options);
+    case InjectionType::LdrpLoadDll:
+    case InjectionType::LdrpLoadDllInternal:
+      // Internal ntdll loader entry points are not exported; locating them
+      // requires a per-build pattern scan gated on the target ntdll
+      // TimeDateStamp. Until that resolver exists these variants fail
+      // explicitly instead of guessing an address.
+      return Result<InjectionResult>::err(
+          ErrorCode::Unsupported,
+          "internal ntdll loader API is not resolvable on this build (per-build scan gate not implemented)");
+    default:
+      return Result<InjectionResult>::err(ErrorCode::InvalidArgument, "unknown InjectionType");
+  }
 }
 
 }  // namespace vein

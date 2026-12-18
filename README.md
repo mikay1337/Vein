@@ -99,7 +99,7 @@ Result<InjectionResult> inject(Process& process, const Image& image,
 ```
 
 Validates image/target architecture match, the DLL is a DLL, and options
-(see `Options`); then dispatches to `LoadLibraryX` or `ManualMap`. The PID
+(see `Options`); then dispatches by `InjectionType`. The PID
 overload opens the process with the minimal rights needed
 (create thread, query, VM operation/read/write, suspend/resume) and closes
 it when the call returns; use the `Process&` overload to reuse an open
@@ -108,10 +108,33 @@ handle across multiple injections.
 ### Enums
 
 ```cpp
-enum class InjectionType : std::uint8_t { LoadLibraryX = 0, ManualMap = 1 };
+enum class InjectionType : std::uint8_t
+{
+  LoadLibraryX = 0,        // kernel32 LoadLibraryW (v1)
+  ManualMap = 1,           // full manual mapping pipeline (v1)
+  LoadLibraryExW = 2,      // kernel32 LoadLibraryExW + Options::load_flags (M7)
+  LdrLoadDll = 3,          // ntdll LdrLoadDll (M7)
+  LdrpLoadDll = 4,         // internal ntdll API: Unsupported until resolvable (M7)
+  LdrpLoadDllInternal = 5  // internal ntdll API: Unsupported until resolvable (M7)
+};
 enum class ExecutionType : std::uint8_t { NtCreateThreadEx = 0, ThreadHijack = 1 };
 enum class Arch : std::uint8_t { Unknown = 0, X86 = 1, X64 = 2 };
 ```
+
+`LoadLibraryFlag` mirrors the Win32 `LOAD_LIBRARY_*` /
+`DONT_RESOLVE_DLL_REFERENCES` constants for `Options::load_flags`
+(`None`, `DontResolveDllReferences`, `AsDataFile`, `AsImageResource`,
+`AsDataFileExclusive`, `RequireSignedTarget`, `SearchDllLoadDir`,
+`SearchApplicationDir`, `SearchUserDirs`, `SearchSystem32`,
+`SearchDefaultDirs`, `SafeCurrentDirs`, `SearchSystem32NoForwarder`,
+`OsIntegrityContinuity`).
+
+Loader-based methods (`LoadLibraryX`, `LoadLibraryExW`, `LdrLoadDll`)
+require a file-backed image (`Image::load_file`) — the target loads by path.
+`LdrpLoadDll`/`LdrpLoadDllInternal` currently fail with
+`ErrorCode::Unsupported`: the internal entry points are not exported and a
+per-build scan gated on the target ntdll TimeDateStamp is not implemented;
+no address is ever guessed.
 
 ### `Options`
 
@@ -120,7 +143,8 @@ struct Options
 {
   std::chrono::milliseconds timeout{5000};  // wait for the remote stub
   std::uintptr_t dllmain_reserved{0};       // lpReserved for DllMain
-  std::uint32_t flags{0};                   // reserved; none defined in v1
+  std::uint32_t flags{0};                   // reserved; none defined yet
+  std::uint32_t load_flags{0};              // LoadLibraryExW dwFlags (M7)
 };
 ```
 
@@ -132,9 +156,12 @@ struct Options
   returned despite the timeout.
 - `dllmain_reserved` — `lpReserved` passed to `DllMain(DLL_PROCESS_ATTACH)`
   during ManualMap.
-- `flags` — extension slot. No bits are defined in v1; any non-zero value
+- `flags` — extension slot. No bits are defined yet; any non-zero value
   is rejected with `ErrorCode::Unsupported` so unknown options fail loudly
   instead of being silently ignored.
+- `load_flags` — `dwFlags` for `InjectionType::LoadLibraryExW`
+  (`LoadLibraryFlag` bitmask); ignored by other methods. Unknown bits are
+  rejected with `ErrorCode::InvalidArgument`.
 
 ### `InjectionResult`
 
@@ -143,10 +170,10 @@ instead; see the error contract below.
 
 | Field | Meaning |
 |---|---|
-| `image_base_or_module` | Mapped base (ManualMap) or `HMODULE` from `LoadLibraryW` (LoadLibraryX) |
-| `module_result` | Raw `DllMain` BOOL return (ManualMap); same `HMODULE` as above (LoadLibraryX) |
+| `image_base_or_module` | Mapped base (ManualMap) or loaded module base / `HMODULE` (loader methods) |
+| `module_result` | Raw `DllMain` BOOL return (ManualMap); same module base as above (loader methods) |
 | `win32_error` | Target-side last error captured by the execution stub |
-| `stage` | Final `MapStage` reached; `MapStage::None` for LoadLibraryX |
+| `stage` | Final `MapStage` reached; `MapStage::None` for loader methods |
 | `timed_out` | `true` if execution timed out (see `Options::timeout`) |
 | `remote_alloc_base` / `remote_alloc_size` | The target allocation this result describes: the mapped image — **still allocated, owned by the caller** (ManualMap, free it with `VirtualFree`/`RemoteMemory::free` when done); the path buffer, already freed after the call (LoadLibraryX, diagnostic only) |
 
@@ -291,6 +318,9 @@ Validated enumeration of all processes/threads
 | x86 → x64 | yes (low regions) | yes (low image) | yes | **no** — `ErrorCode::UnsupportedCrossBitness` |
 
 Image arch must match target arch (`ErrorCode::ArchMismatch` otherwise).
+`LoadLibraryExW` / `LdrLoadDll` follow the same matrix as `LoadLibraryX`
+(path-based); `LdrpLoadDll` / `LdrpLoadDllInternal` are `Unsupported`
+everywhere until the per-build resolver lands.
 
 ## Limitations
 
@@ -300,8 +330,11 @@ Image arch must match target arch (`ErrorCode::ArchMismatch` otherwise).
   variables are therefore only guaranteed during the injection itself
   (same limitation as the legacy loader); loader-owned TLS via
   `LdrpHandleTlsData` is not implemented.
-- No cloaking flags (`Options::flags`) in v1 — header erasing, PEB unlink,
+- No cloaking flags (`Options::flags`) yet — header erasing, PEB unlink,
   name scrambling, etc. are not available; unknown flag bits are rejected.
+- Internal ntdll loader APIs (`LdrpLoadDll`, `LdrpLoadDllInternal`) return
+  `ErrorCode::Unsupported` (no exported entry point; per-build pattern-scan
+  resolver not yet implemented).
 - x86 ManualMap exception support is conservative (no `RUNTIME_FUNCTION`
   registration, matching SEH-less x86 semantics).
 

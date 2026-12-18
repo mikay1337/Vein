@@ -19,6 +19,12 @@
 // LoadLibraryX (PRD FR-6): the wide DLL path is written into a remote
 // buffer and the in-target LoadLibraryW resolver module (M2) is executed
 // with the path as its argument.
+//
+// Loader variants (PRD FR-12, M7): LoadLibraryExW and LdrLoadDll share one
+// request block (loader_types.hpp) written into the stub data page; the
+// wide path + result/status slots live in host-owned remote allocations
+// that outlive the stub page, mirroring the ManualMap result-slot
+// discipline.
 
 #include <Windows.h>
 
@@ -29,6 +35,7 @@
 #include <vector>
 
 #include "pe/pe.hpp"
+#include "vein/codegen/loader_types.hpp"
 #include "vein/codegen/manual_map_modules.hpp"
 #include "vein/codegen/manual_map_types.hpp"
 #include "vein/core/result.hpp"
@@ -401,7 +408,13 @@ auto inject_load_library(Process& process, const Image& image, remote::Execution
       },
       "LoadLibraryW");
   if (!outcome)
+  {
+    // On timeout the remote thread may still read the path buffer; leak it
+    // (same discipline as the stub region in remote/engine.cpp).
+    if (outcome.error().code == ErrorCode::Timeout)
+      guard.armed = false;
     return Result<InjectionResult>::err(outcome.error());
+  }
 
   InjectionResult result{};
   result.image_base_or_module = outcome.value().result;
@@ -413,6 +426,180 @@ auto inject_load_library(Process& process, const Image& image, remote::Execution
   result.remote_alloc_size = path_bytes;
   guard.armed = false;  // path buffer freed below explicitly (keep base for reporting? freed now)
   (void)mem.free(remote_path);
+  return Result<InjectionResult>::ok(result);
+}
+
+}  // namespace detail
+
+// ---------------------------------------------------------------------------
+// Loader variants (detail::inject_loader, FR-12/M7)
+// ---------------------------------------------------------------------------
+namespace detail
+{
+
+auto inject_loader(Process& process, const Image& image, LoaderKind kind, remote::ExecutionMethod method,
+                   const Options& options) -> Result<InjectionResult>
+{
+  if (!image.is_dll())
+    return Result<InjectionResult>::err(ErrorCode::InvalidImage, "image is not a DLL");
+  if (image.source_path().empty())
+    return Result<InjectionResult>::err(ErrorCode::InvalidImage,
+                                        "loader injection requires a file-backed image (source path unknown)");
+
+  RemoteMemory mem(process);
+  const std::wstring path = image.source_path().wstring();
+  const std::size_t path_bytes = (path.size() + 1) * sizeof(wchar_t);
+
+  auto alloc_path = mem.requires_low_addresses() ? mem.allocate_low(path_bytes, PAGE_READWRITE)
+                                                 : mem.allocate(0, path_bytes, PAGE_READWRITE);
+  if (!alloc_path)
+    return Result<InjectionResult>::err(alloc_path.error());
+  const std::uintptr_t remote_path = alloc_path.value();
+
+  struct Guard
+  {
+    const RemoteMemory& mem;
+    std::uintptr_t base;
+    bool armed{true};
+    ~Guard()
+    {
+      if (armed && base != 0)
+        (void)mem.free(base);
+    }
+  } path_guard{mem, remote_path};
+
+  if (auto w = mem.write(remote_path, path.c_str(), path_bytes); !w)
+    return Result<InjectionResult>::err(w.error());
+
+  // Host-owned slots (outlive the stub page). LdrLoadDll only; allocated
+  // unconditionally so the request layout is uniform.
+  auto alloc_slots = mem.requires_low_addresses()
+                         ? mem.allocate_low(2 * sizeof(std::uint64_t), PAGE_READWRITE)
+                         : mem.allocate(0, 2 * sizeof(std::uint64_t), PAGE_READWRITE);
+  if (!alloc_slots)
+    return Result<InjectionResult>::err(alloc_slots.error());
+  const std::uintptr_t slots_base = alloc_slots.value();
+  Guard slots_guard{mem, slots_base};
+  const std::uintptr_t status_slot = slots_base;
+  const std::uintptr_t result_slot = slots_base + sizeof(std::uint64_t);
+  {
+    const std::uint64_t zeros[2]{0, 0};
+    if (auto w = mem.write(slots_base, zeros, sizeof(zeros)); !w)
+      return Result<InjectionResult>::err(w.error());
+  }
+
+  const bool is_ldr = kind == LoaderKind::LdrLoadDll;
+  // For LdrLoadDll the request's dwFlags field carries the wide length
+  // (WCHAR count, excl. NUL); for LoadLibraryExW it carries load_flags.
+  const std::uint32_t req_flags =
+      is_ldr ? static_cast<std::uint32_t>(path.size()) : options.load_flags;
+
+  remote::RemoteExecutor executor(process);
+  auto outcome = executor.execute_injection(
+      method, process.arch(), options,
+      [is_ldr](auto& cc) {
+        using Traits = typename std::decay_t<decltype(cc)>::TraitsType;
+        if (is_ldr)
+          (void)cc.template emit_module<codegen::LdrLoadDllModule<Traits>>();
+        else
+          (void)cc.template emit_module<codegen::LoadLibraryExModule<Traits>>();
+      },
+      [&, req_flags, status_slot, result_slot, is_ldr](const remote::RemoteExecutor::DeployInfo& info)
+          -> Result<std::pair<std::uint64_t, std::uint64_t>> {
+        const char* sym = is_ldr ? "LdrLoadDll" : "LoadLibraryExW";
+        const std::uint64_t routine = info.symbol_address(sym);
+        const std::uint64_t request_addr = info.symbol_address("LoaderRequest");
+        if (routine == 0 || request_addr == 0)
+          return Result<std::pair<std::uint64_t, std::uint64_t>>::err(ErrorCode::InternalError,
+                                                                       "loader symbol not emitted");
+        auto fill = [&](auto& req) -> bool {
+          using ReqPtr = typename std::decay_t<decltype(req)>::Ptr;
+          req.dwFlags = req_flags;
+          req.path_ptr = static_cast<ReqPtr>(remote_path);
+          req.status_slot = is_ldr ? static_cast<ReqPtr>(status_slot) : ReqPtr{0};
+          req.result_slot = is_ldr ? static_cast<ReqPtr>(result_slot) : ReqPtr{0};
+          return true;
+        };
+        bool ok = false;
+        if (process.arch() == Arch::X64)
+        {
+          codegen::LoaderRequest<codegen::TraitsX64> req{};
+          ok = fill(req);
+          if (ok)
+            ok = mem.write(static_cast<std::uintptr_t>(request_addr), &req, sizeof(req)).success();
+        }
+        else
+        {
+          codegen::LoaderRequest<codegen::TraitsX86> req{};
+          ok = fill(req);
+          if (ok)
+            ok = mem.write(static_cast<std::uintptr_t>(request_addr), &req, sizeof(req)).success();
+        }
+        if (!ok)
+          return Result<std::pair<std::uint64_t, std::uint64_t>>::err(ErrorCode::RemoteError,
+                                                                      "LoaderRequest write failed");
+        return Result<std::pair<std::uint64_t, std::uint64_t>>::ok({routine, request_addr});
+      },
+      is_ldr ? "LdrLoadDll" : "LoadLibraryExW");
+  if (!outcome)
+  {
+    // On timeout the remote thread may still reference the path/slots; leak
+    // them (same discipline as the stub region in remote/engine.cpp).
+    if (outcome.error().code == ErrorCode::Timeout)
+    {
+      path_guard.armed = false;
+      slots_guard.armed = false;
+    }
+    return Result<InjectionResult>::err(outcome.error());
+  }
+
+  InjectionResult result{};
+  result.stage = MapStage::None;  // loader variants have no ManualMap stages
+  result.timed_out = outcome.value().timed_out;
+  result.remote_alloc_base = remote_path;
+  result.remote_alloc_size = path_bytes;
+
+  if (!is_ldr)
+  {
+    result.image_base_or_module = outcome.value().result;
+    result.module_result = static_cast<std::int64_t>(outcome.value().result);
+    result.win32_error = outcome.value().win32_error;
+    if (outcome.value().result == 0)
+    {
+      Error e{};
+      e.code = ErrorCode::RemoteError;
+      e.message = "LoadLibraryExW returned NULL";
+      e.win32_error = outcome.value().win32_error;
+      return Result<InjectionResult>::err(e);
+    }
+    path_guard.armed = false;
+    (void)mem.free(remote_path);
+    slots_guard.armed = false;
+    (void)mem.free(slots_base);
+    return Result<InjectionResult>::ok(result);
+  }
+
+  // LdrLoadDll: success is NTSTATUS == 0; base comes from result_slot.
+  std::int32_t nt_status = 0;
+  std::uint64_t base = 0;
+  (void)mem.read(status_slot, &nt_status, sizeof(nt_status));
+  (void)mem.read(result_slot, &base, sizeof(base));
+  result.win32_error = outcome.value().win32_error;
+  if (nt_status != 0 || base == 0)
+  {
+    Error e{};
+    e.code = ErrorCode::RemoteError;
+    e.message = "LdrLoadDll failed";
+    e.nt_status = nt_status;
+    e.win32_error = outcome.value().win32_error;
+    return Result<InjectionResult>::err(e);
+  }
+  result.image_base_or_module = base;
+  result.module_result = static_cast<std::int64_t>(base);
+  path_guard.armed = false;
+  (void)mem.free(remote_path);
+  slots_guard.armed = false;
+  (void)mem.free(slots_base);
   return Result<InjectionResult>::ok(result);
 }
 
@@ -597,8 +784,13 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     Error e = outcome.error();
     if (e.stage == MapStage::None)
       e.stage = MapStage::Map;
-    (void)mem.free(result_slot);
-    (void)mem.free(map_base);
+    // On timeout the stub may still reference the mapped image/slot; leak
+    // them (same discipline as the stub region in remote/engine.cpp).
+    if (e.code != ErrorCode::Timeout)
+    {
+      (void)mem.free(result_slot);
+      (void)mem.free(map_base);
+    }
     return Result<InjectionResult>::err(e);
   }
 

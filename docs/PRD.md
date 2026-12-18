@@ -509,6 +509,17 @@ Keputusan kunci:
   `vein::inject` mengembalikan `ErrorCode::Unsupported` setelah validasi.
 - **Status v1 akhir (M6):** seluruh scope v1 selesai (M0–M6). Fitur post-v1
   FR-12 s.d. FR-14 (M7–M9) ditambahkan kemudian; lihat §4.12–§4.14.
+- **Status M7 (loader variants):** `LoadLibraryExW` (flag `load_flags`
+  `LoadLibraryFlag`, validasi bit tak dikenal → `InvalidArgument`) dan
+  `LdrLoadDll` (UNICODE_STRING dibangun in-target, NTSTATUS via slot,
+  base via result slot) terimplementasi di x86/x64 dengan case `loader` di
+  `vein_manual_map_test`. `LdrpLoadDll`/`LdrpLoadDllInternal` sengaja
+  `Unsupported` — entry point tidak diekspor dan resolver scan per-build
+  (gate TimeDateStamp) belum ada; alamat tidak pernah ditebak. Bug x86
+  yang diperbaiki selama M7: `UNICODE_STRING.Buffer` di +4 (bukan +8 x64).
+  Audit timeout M7 juga memperbaiki hole pre-existing: jalur gagal
+  `Timeout` pada LoadLibraryX/ManualMap kini men-leak path buffer/image/
+  slot alih-alih free di bawah thread yang masih berjalan.
 
 ## 12. Catatan Implementasi (M1, 2026-12-18)
 
