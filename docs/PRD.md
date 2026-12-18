@@ -395,3 +395,18 @@ Keputusan kunci:
 - Layout `SYSTEM_PROCESS_INFORMATION` dijaga `static_assert` (UniqueProcessId:
   80/x64, 68/x86; Threads: 256/x64, 184/x86; `Reserved1` = `LARGE_INTEGER[3]`).
 - Unit test fondasi (`vein_foundation_test`) lulus di x64 dan x86.
+
+## 13. Catatan Implementasi (M2, 2026-12-18)
+
+- Codegen core selesai: `vein::codegen` dengan traits target (`TraitsX86`/`TraitsX64`),
+  symbol typed FNV-1a, `Compiler` (asmjit `x86::Assembler` + `CodeHolder`, environment
+  per target-arch), module system (`depends_on<...>`), embed data ke section `.data`,
+  dan resolver in-target (`FindModuleByName` via PEB walk, `FindExport` via export
+  directory + tag forwarder, `GetProcAddress`/`LoadLibraryW` wrapper).
+- asmjit dibangun statis (`ASMJIT_STATIC=ON`) agar tidak ada dependensi `asmjit.dll`.
+- Header asmjit 1.25 memakai `<asmjit/core.h>` + `<asmjit/x86.h>`; error memakai
+  `asmjit::Error::kOk`; attach via `CodeHolder::attach()`.
+- `vein_codegen_test` lulus di host x64 dan x86 (compile kedua target-arch dari kedua
+  host). Shellcode resolver baru terverifikasi compile — eksekusi remote menyusul di M3.
+- Koreksi risiko M2: offset LDR link-relative, offset export-directory yang benar,
+  scale array (shift, bukan byte count), dan alokasi register x86 bebas REX (r8+ dilarang).

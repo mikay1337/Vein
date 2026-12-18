@@ -7,6 +7,11 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Static asmjit: the vein library ships .lib files, so test/consuming
+# executables must not depend on asmjit.dll at runtime.
+set(ASMJIT_STATIC ON CACHE BOOL "Build asmjit as a static library" FORCE)
+set(BUILD_SHARED_LIBS OFF)
+
 option(VEIN_BUILD_TESTS "Build Vein tests" ON)
 option(VEIN_USE_SYSTEM_ASMJIT "Use system asmjit instead of FetchContent" OFF)
 
@@ -36,6 +41,7 @@ target_sources(
     src/process/memory.cpp
     src/process/snapshot.cpp
     src/vein.cpp
+    src/codegen/compiler.cpp
 )
 
 target_include_directories(
@@ -61,4 +67,12 @@ if(VEIN_BUILD_TESTS)
   add_executable(vein_foundation_test tests/foundation_test.cpp)
   target_link_libraries(vein_foundation_test PRIVATE vein)
   add_test(NAME vein_foundation_test COMMAND vein_foundation_test)
+
+  add_executable(vein_codegen_test tests/codegen_test.cpp)
+  target_compile_definitions(vein_codegen_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  if(MSVC)
+    target_compile_options(vein_codegen_test PRIVATE /W4 /permissive- /EHsc)
+  endif()
+  target_link_libraries(vein_codegen_test PRIVATE vein)
+  add_test(NAME vein_codegen_test COMMAND vein_codegen_test)
 endif()
