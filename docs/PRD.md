@@ -110,13 +110,22 @@ Use case utama:
 
 ### 4.2 FR-2 Parser PE
 
+Vein memakai `pe/` (header-only, `namespace Pe`) sebagai satu-satunya PE parser,
+dipakai host-side. `vein::Image` membungkus buffer + `Pe::PeView<Arch::X32|X64,
+ImgType::File>` (arch eksplisit per target, bukan `Arch::Native`) dan melakukan
+validasi ketat sebelum view dipakai.
+
 - Mendukung PE32 dan PE32+.
-- Validasi bounds untuk DOS/NT header, section, data directory; menolak image
-  invalid/terpotong dengan error deskriptif.
+- Validasi bounds untuk DOS/NT header, section table, data directory, dan tabel
+  import/relokasi; menolak image invalid/terpotong dengan error deskriptif.
 - Iterasi relocation: `HIGHLOW` (x86), `DIR64` (x64).
-- Iterasi import (name & ordinal) dan delay import.
-- Ekstraksi: header, section, load config (`SecurityCookie`), TLS directory,
-  exception directory (x64), entry point.
+- Iterasi import (name & ordinal) dan delay import, termasuk fallback
+  `OriginalFirstThunk == 0` dan descriptor delay-import non-RVA-based.
+- Ekstraksi: header, section, load config (`SecurityCookie`; membutuhkan tambahan
+  `pe_load_config.hpp`), TLS directory, exception directory (x64), entry point RVA.
+- Hardening `pe/`: bounds-check `by_offset`/`by_rva`, validasi section table,
+  guard pada iterator `Relocs`/`Imports`/`Exceptions`, dan perbandingan nama export
+  yang aman.
 
 ### 4.3 FR-3 Sumber DLL (`Image`)
 
@@ -363,4 +372,14 @@ Keputusan kunci:
 
 - `main`: kode legacy `Injector/` (baseline stabil).
 - `dev`: seluruh pekerjaan pengembangan Vein dan artefak AI agent (PRD, rencana,
-  catatan agent) berada di branch ini.
+  catatan agent, serta `pe/`) berada di branch ini.
+
+## 11. Catatan Implementasi (M0, 2026-12-18)
+
+- Skeleton CMake standalone + `asmjit` via FetchContent, build host x64 dan x86.
+- Fondasi: `Result/Error`, `Handle`, resolver ntdll dinamis, `Process`,
+  `RemoteMemory`, `vein::Image` berbasis `pe/`, dan facade `vein::inject`.
+- `pe/` di-hardening (bounds-check, guard iterator, fallback thunk/delay-import)
+  dan ditambah `pe_load_config.hpp`.
+- Engine injeksi (codegen + remote stub) menyusul pada milestone M2–M4; saat ini
+  `vein::inject` mengembalikan `ErrorCode::Unsupported` setelah validasi.

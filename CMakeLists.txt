@@ -1,0 +1,59 @@
+cmake_minimum_required(VERSION 3.24)
+project(Vein LANGUAGES CXX)
+
+include(FetchContent)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(VEIN_BUILD_TESTS "Build Vein tests" ON)
+option(VEIN_USE_SYSTEM_ASMJIT "Use system asmjit instead of FetchContent" OFF)
+
+# asmjit: repo has no releases/tags; pin to a known-good master commit below.
+if(NOT VEIN_USE_SYSTEM_ASMJIT)
+  FetchContent_Declare(
+    asmjit
+    GIT_REPOSITORY https://github.com/asmjit/asmjit.git
+    GIT_TAG c5e044a02494a0f01c2399940b7cd50e59880d67
+    GIT_SHALLOW TRUE
+  )
+  FetchContent_MakeAvailable(asmjit)
+else()
+  find_package(asmjit REQUIRED)
+endif()
+
+add_library(vein STATIC)
+add_library(vein::vein ALIAS vein)
+
+target_sources(
+  vein
+  PRIVATE
+    src/core/result.cpp
+    src/nt/ntdll.cpp
+    src/pe/image.cpp
+    src/process/process.cpp
+    src/process/memory.cpp
+    src/vein.cpp
+)
+
+target_include_directories(
+  vein
+  PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+target_link_libraries(vein PUBLIC asmjit::asmjit)
+
+if(MSVC)
+  target_compile_options(vein PRIVATE /W4 /permissive- /EHsc)
+  target_compile_definitions(vein PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+
+if(VEIN_BUILD_TESTS)
+  enable_testing()
+  add_executable(vein_pe_test tests/pe_test.cpp)
+  target_link_libraries(vein_pe_test PRIVATE vein)
+  add_test(NAME vein_pe_test COMMAND vein_pe_test)
+endif()

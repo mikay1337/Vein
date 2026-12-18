@@ -1,0 +1,78 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <span>
+#include <vector>
+
+#include "pe/pe.hpp"
+#include "vein/core/arch.hpp"
+#include "vein/core/result.hpp"
+
+namespace vein
+{
+
+struct SectionInfo
+{
+  char name[9]{};
+  std::uint32_t virtual_size{0};
+  std::uint32_t virtual_address{0};
+  std::uint32_t raw_size{0};
+  std::uint32_t raw_ptr{0};
+  std::uint32_t characteristics{0};
+};
+
+struct DirectoryInfo
+{
+  std::uint32_t rva{0};
+  std::uint32_t size{0};
+  bool valid() const noexcept { return rva != 0 && size != 0; }
+};
+
+// Owns the raw bytes of a DLL and exposes arch-agnostic metadata used by the
+// code generators. Internally it keeps a Pe::PeView bound to the image arch.
+class Image
+{
+ public:
+  Image() = default;
+
+  static auto load_file(const std::filesystem::path& path) -> Result<Image>;
+  static auto from_memory(std::span<const std::uint8_t> data) -> Result<Image>;
+
+  [[nodiscard]] auto arch() const noexcept -> Arch { return arch_; }
+  [[nodiscard]] auto bytes() const noexcept -> std::span<const std::uint8_t> { return data_; }
+
+  [[nodiscard]] auto image_base() const noexcept -> std::uint64_t { return image_base_; }
+  [[nodiscard]] auto size_of_image() const noexcept -> std::uint64_t { return size_of_image_; }
+  [[nodiscard]] auto size_of_headers() const noexcept -> std::uint32_t { return size_of_headers_; }
+  [[nodiscard]] auto entry_point_rva() const noexcept -> std::uint32_t { return entry_point_rva_; }
+
+  [[nodiscard]] auto sections() const noexcept -> const std::vector<SectionInfo>& { return sections_; }
+  [[nodiscard]] auto directory(std::uint32_t id) const noexcept -> DirectoryInfo;
+
+  [[nodiscard]] auto file_alignment() const noexcept -> std::uint32_t { return file_alignment_; }
+  [[nodiscard]] auto section_alignment() const noexcept -> std::uint32_t { return section_alignment_; }
+
+  [[nodiscard]] auto is_dll() const noexcept -> bool { return is_dll_; }
+
+ private:
+  auto init() -> Result<void>;
+
+  std::vector<std::uint8_t> owned_;
+  std::span<const std::uint8_t> data_{};
+  Arch arch_{Arch::Unknown};
+
+  std::uint64_t image_base_{0};
+  std::uint64_t size_of_image_{0};
+  std::uint32_t size_of_headers_{0};
+  std::uint32_t entry_point_rva_{0};
+  std::uint32_t file_alignment_{0};
+  std::uint32_t section_alignment_{0};
+  bool is_dll_{false};
+
+  std::vector<SectionInfo> sections_{};
+  std::optional<DirectoryInfo> directories_[16]{};
+};
+
+}  // namespace vein
