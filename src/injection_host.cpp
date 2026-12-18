@@ -361,6 +361,110 @@ auto try_section_view(const Image& image, const Process& process, const RemoteMe
   return true;
 }
 
+// M9 clean data directories: after the image is protected (and DllMain ran),
+// zero the selected Optional Header DataDirectory entries so the mapped image
+// no longer advertises import/exception/reloc/debug/TLS/load-config/bound/IAT/
+// delay-import metadata. Export (0) and Resource (2) stay intact, and the
+// resolved tables inside sections are untouched. Only the header page span
+// holding the directory array is temporarily RW (never RWX), then restored
+// to PAGE_READONLY.
+auto clean_data_directories(const Image& image, const RemoteMemory& mem, std::uintptr_t image_base)
+    -> Result<void>
+{
+  auto make_err = [](ErrorCode code, const char* msg) {
+    return Result<void>::err(code, msg);
+  };
+  const auto bytes = image.bytes();
+  if (bytes.size() < 0x40)
+    return make_err(ErrorCode::InvalidImage, "headers too small");
+  const std::uint64_t nt = read_at<std::uint32_t>(image, 0x3C);
+  if (nt + 24 > bytes.size() || std::memcmp(bytes.data() + nt, "PE\0\0", 4) != 0)
+    return make_err(ErrorCode::InvalidImage, "PE signature not found");
+  const std::uint64_t opt = nt + 24;
+  if (opt + 2 > bytes.size())
+    return make_err(ErrorCode::InvalidImage, "optional header truncated");
+  const std::uint16_t magic = read_at<std::uint16_t>(image, opt);
+  if (magic != 0x10B && magic != 0x20B)
+    return make_err(ErrorCode::InvalidImage, "unexpected optional header magic");
+  const bool pe64 = magic == 0x20B;
+  const std::uint64_t dir_off = opt + (pe64 ? 112 : 96);
+  const std::uint64_t num_dirs_off = opt + (pe64 ? 108 : 92);
+  if (num_dirs_off + 4 > bytes.size())
+    return make_err(ErrorCode::InvalidImage, "NumberOfRvaAndSizes truncated");
+  const std::uint32_t num_dirs = read_at<std::uint32_t>(image, num_dirs_off);
+  const std::uint32_t capped = std::min<std::uint32_t>(num_dirs, 16);
+  if (capped == 0)
+    return Result<void>::ok();
+  if (dir_off + static_cast<std::uint64_t>(capped) * 8 > bytes.size())
+    return make_err(ErrorCode::InvalidImage, "data directory array truncated");
+
+  constexpr std::uint64_t kPageMask = 0xFFF;  // HEADER pages are 4KB-aligned
+  const std::uint64_t span_begin = dir_off & ~kPageMask;
+  const std::uint64_t span_end = (dir_off + static_cast<std::uint64_t>(capped) * 8 + kPageMask) & ~kPageMask;
+  if (span_end <= span_begin || span_end > image.size_of_image())
+    return make_err(ErrorCode::InvalidImage, "data directory header span out of range");
+
+  // GuardCF active -> keep the LoadConfig directory (entry 10).
+  bool guard_cf_active = false;
+  const auto load_config = image.directory(10);
+  if (load_config.valid() && load_config.size >= (pe64 ? 0x94u : 0x74u))
+  {
+    const std::uint64_t guard_off = pe64 ? 0x90 : 0x70;
+    std::uint8_t buf[0x98]{};
+    const std::size_t want = static_cast<std::size_t>(guard_off) + 4;
+    if (auto r = mem.read(image_base + load_config.rva, buf, want); r)
+    {
+      std::uint32_t guard_flags = 0;
+      std::memcpy(&guard_flags, buf + guard_off, sizeof(guard_flags));
+      // IMAGE_GUARD_CF_INSTRUMENTED | CFW_INSTRUMENTED | CF_FUNCTION_TABLE_PRESENT.
+      guard_cf_active = (guard_flags & 0x700u) != 0;
+    }
+    else
+    {
+      // Cannot inspect the GuardFlags safely: keep LoadConfig.
+      guard_cf_active = true;
+    }
+  }
+
+  const std::size_t span_size = static_cast<std::size_t>(span_end - span_begin);
+  if (auto pr = mem.protect(image_base + span_begin, span_size, PAGE_READWRITE); !pr)
+    return Result<void>::err(pr.error());
+
+  static constexpr std::uint32_t kCleanDirs[] = {
+      1,   // Import
+      3,   // Exception
+      5,   // BaseReloc
+      6,   // Debug
+      9,   // TLS
+      10,  // LoadConfig (skipped when GuardCF active)
+      11,  // BoundImport
+      12,  // IAT
+      13,  // DelayImport
+  };
+  Result<void> write_result = Result<void>::ok();
+  for (const std::uint32_t id : kCleanDirs)
+  {
+    if (id >= capped)
+      continue;
+    if (id == 10 && guard_cf_active)
+      continue;
+    const std::uint8_t zero[8]{};
+    const std::uintptr_t addr = image_base + static_cast<std::uintptr_t>(dir_off + id * 8);
+    if (auto w = mem.write(addr, zero, sizeof(zero)); !w)
+    {
+      write_result = Result<void>::err(w.error());
+      break;
+    }
+  }
+
+  if (auto pr = mem.protect(image_base + span_begin, span_size, PAGE_READONLY); !pr)
+  {
+    if (write_result)
+      return Result<void>::err(pr.error());
+  }
+  return write_result;
+}
+
 auto map_stage_name(MapStage stage) -> const char*
 {
   switch (stage)
@@ -963,6 +1067,18 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
       if (auto pr = mem.protect(alloc_base, static_cast<std::size_t>(shift), PAGE_NOACCESS); !pr)
         return fail(pr.error(), MapStage::Protect);
     }
+  }
+
+  // M9.5 Cleanup stage (host-side): scrub selected data directories now that
+  // the image is protected and loader work is done. DllMain already ran, so
+  // on failure we do NOT tear the image down (the target may hold pointers
+  // into it); report the Cleanup error explicitly and leave it resident.
+  if (auto cl = clean_data_directories(image, mem, image_base); !cl)
+  {
+    Error e = cl.error();
+    if (e.stage == MapStage::None)
+      e.stage = MapStage::Cleanup;
+    return Result<InjectionResult>::err(e);
   }
 
   InjectionResult result{};

@@ -59,6 +59,19 @@ using FnU64 = std::uint64_t(__stdcall*)();
 
 auto loader_lock_released(const std::filesystem::path& path) -> bool;
 
+// Reads an Optional Header DataDirectory entry directly from a mapped image
+// in this process (self-injection tests only).
+auto mapped_directory_entry(std::uintptr_t image_base, unsigned id) -> std::pair<std::uint32_t, std::uint32_t>
+{
+  const auto* p = reinterpret_cast<const std::uint8_t*>(image_base);
+  const auto e_lfanew = *reinterpret_cast<const std::uint32_t*>(p + 0x3C);
+  const auto* opt = p + e_lfanew + 24;
+  const auto magic = *reinterpret_cast<const std::uint16_t*>(opt);
+  const unsigned dir_off = magic == 0x20B ? 112u : 96u;
+  const auto* e = reinterpret_cast<const std::uint32_t*>(opt + dir_off + id * 8);
+  return {e[0], e[1]};
+}
+
 auto call_export_u32(std::uintptr_t base, const char* name) -> std::uint32_t
 {
   // Resolve via the real loader table is not available for manual maps;
@@ -299,6 +312,32 @@ void test_manual_map_same_arch(vein::Process& self)
     // backed by a section view rather than a private allocation.
     std::printf("    mapped view type=0x%lX protect=0x%lX\n", mbi.Type, mbi.Protect);
     check(mbi.Type == MEM_IMAGE || mbi.Type == MEM_MAPPED, "mapped view type is image/mapped (not MEM_PRIVATE)");
+  }
+
+  // M9.5 clean data directories: selected entries are zeroed in the mapped
+  // header, export stays intact, and the header page is back to RO.
+  {
+    const unsigned cleaned[] = {1, 3, 5, 6, 9, 11, 12, 13};
+    bool all_zero = true;
+    for (const unsigned id : cleaned)
+    {
+      const auto [rva, size] = mapped_directory_entry(base, id);
+      if (rva != 0 || size != 0)
+      {
+        std::printf("    directory[%u] not cleared: rva=0x%X size=0x%X\n", id, rva, size);
+        all_zero = false;
+      }
+    }
+    check(all_zero, "selected data directories cleared");
+    const auto [export_rva, export_size] = mapped_directory_entry(base, 0);
+    check(export_rva != 0 && export_size != 0, "export directory preserved");
+    const auto [lcfg_rva, lcfg_size] = mapped_directory_entry(base, 10);
+    // LoadConfig may be cleared (no GuardCF) or preserved (GuardCF active).
+    if (lcfg_rva != 0 || lcfg_size != 0)
+      std::printf("    note: LoadConfig preserved (rva=0x%X size=0x%X)\n", lcfg_rva, lcfg_size);
+    MEMORY_BASIC_INFORMATION hdr{};
+    if (::VirtualQuery(reinterpret_cast<void*>(base), &hdr, sizeof(hdr)) != 0)
+      check((hdr.Protect & 0xFF) == PAGE_READONLY, "header page restored to PAGE_READONLY after clean");
   }
 
   check(loader_lock_released(exe_dir() / "vein_fixture_native.dll"),
