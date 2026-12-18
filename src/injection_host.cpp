@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -39,6 +40,7 @@
 #include "vein/codegen/manual_map_modules.hpp"
 #include "vein/codegen/manual_map_types.hpp"
 #include "vein/core/result.hpp"
+#include "vein/nt/ntdll.hpp"
 #include "vein/pe/image.hpp"
 #include "vein/process/memory.hpp"
 #include "vein/process/process.hpp"
@@ -298,6 +300,65 @@ auto section_protect(std::uint32_t characteristics) -> std::uint32_t
   if (r)
     return PAGE_READONLY;
   return PAGE_READWRITE;  // conservative: never EXECUTE_READWRITE for unknown
+}
+
+auto rounded_image_shift(std::uint32_t image_shift) -> std::uint64_t
+{
+  if (image_shift == 0)
+    return 0;
+  constexpr std::uint64_t kAllocGranularity = 0x10000ull;
+  return (static_cast<std::uint64_t>(image_shift) + kAllocGranularity - 1) & ~(kAllocGranularity - 1);
+}
+
+// Tries to map the file image as a SEC_IMAGE section view into the target and
+// flip the whole view to RWX for staging (the final protection pass restores
+// per-section protections; no RWX is left behind). Returns false on any
+// failure so the caller can transparently fall back to allocate+copy. The
+// x86-host -> x64-target combination is deliberately excluded: the WOW64
+// NtMapViewOfSection pointer-width path is not verified, so it uses the copy
+// fallback per the M9 plan.
+auto try_section_view(const Image& image, const Process& process, const RemoteMemory& mem,
+                      std::size_t size_of_image, std::uintptr_t& out_base) -> bool
+{
+  if (image.source_path().empty())
+    return false;
+  if (sizeof(void*) == sizeof(std::uint32_t) && process.arch() == Arch::X64)
+    return false;
+
+  const auto& ntdll = nt::get_ntdll();
+  if (!ntdll.valid() || ntdll.create_section == nullptr || ntdll.map_view_of_section == nullptr)
+    return false;
+
+  HANDLE file = ::CreateFileW(image.source_path().c_str(), GENERIC_READ,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE)
+    return false;
+
+  HANDLE section = nullptr;
+  const nt::NtStatus status =
+      ntdll.create_section(&section, SECTION_ALL_ACCESS, nullptr, nullptr, PAGE_READONLY, SEC_IMAGE, file);
+  ::CloseHandle(file);
+  if (!nt::nt_success(status) || section == nullptr)
+  {
+    if (section != nullptr)
+      ::CloseHandle(section);
+    return false;
+  }
+
+  auto mapped = mem.map_view(section, size_of_image, PAGE_READONLY);
+  ::CloseHandle(section);
+  if (!mapped)
+    return false;
+  const std::uintptr_t base = mapped.value();
+
+  if (auto pr = mem.protect(base, size_of_image, PAGE_EXECUTE_READWRITE); !pr)
+  {
+    (void)mem.unmap_view(base);
+    return false;
+  }
+  out_base = base;
+  return true;
 }
 
 auto map_stage_name(MapStage stage) -> const char*
@@ -614,66 +675,120 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   const std::uint64_t size_of_image = image.size_of_image();
   if (size_of_image == 0)
     return Result<InjectionResult>::err(ErrorCode::InvalidImage, "SizeOfImage is zero");
+  if (size_of_image > (64ull << 20))
+    return Result<InjectionResult>::err(ErrorCode::InvalidImage, "SizeOfImage too large");
 
-  // RWX for staging: in-target TLS callbacks and DllMain execute from the
-  // mapped image before the host flips sections to their loader protections
-  // (post-stub Protect below). RW alone faults DEP on the entry point.
-  auto alloc = mem.requires_low_addresses()
-                   ? mem.allocate_low(static_cast<std::size_t>(size_of_image), PAGE_EXECUTE_READWRITE)
-                   : mem.allocate(0, static_cast<std::size_t>(size_of_image), PAGE_EXECUTE_READWRITE);
-  if (!alloc)
-    return Result<InjectionResult>::err(alloc.error());
-  const std::uintptr_t map_base = alloc.value();
+  const std::uint64_t shift = rounded_image_shift(options.image_shift);
+  if (shift > std::numeric_limits<std::uint64_t>::max() - size_of_image)
+    return Result<InjectionResult>::err(ErrorCode::InvalidArgument, "image_shift + SizeOfImage overflows");
+  const std::uint64_t total_size = shift + size_of_image;
+
+  RemoteAllocKind alloc_kind = RemoteAllocKind::PrivateAllocation;
+  std::uintptr_t alloc_base = 0;
+  std::uintptr_t image_base = 0;
+
+  // Section mapping default for file-backed images with no shift: map a
+  // SEC_IMAGE view into the target. Any failure falls back to allocate+copy.
+  if (shift == 0)
+  {
+    std::uintptr_t view_base = 0;
+    if (try_section_view(image, process, mem, static_cast<std::size_t>(size_of_image), view_base))
+    {
+      alloc_kind = RemoteAllocKind::SectionView;
+      alloc_base = view_base;
+      image_base = view_base;
+    }
+  }
+  if (alloc_base == 0)
+  {
+    // RWX for staging: in-target TLS callbacks and DllMain execute from the
+    // mapped image before the host flips sections to their loader protections
+    // (post-stub Protect below). RW alone faults DEP on the entry point.
+    auto alloc = mem.requires_low_addresses()
+                     ? mem.allocate_low(static_cast<std::size_t>(total_size), PAGE_EXECUTE_READWRITE)
+                     : mem.allocate(0, static_cast<std::size_t>(total_size), PAGE_EXECUTE_READWRITE);
+    if (!alloc)
+      return Result<InjectionResult>::err(alloc.error());
+    alloc_base = alloc.value();
+    alloc_kind = RemoteAllocKind::PrivateAllocation;
+    image_base = alloc_base + static_cast<std::uintptr_t>(shift);
+  }
+
+  auto release_alloc = [&]() {
+    if (alloc_base == 0)
+      return;
+    if (alloc_kind == RemoteAllocKind::SectionView)
+      (void)mem.unmap_view(alloc_base);
+    else
+      (void)mem.free(alloc_base);
+  };
 
   auto fail = [&](Error error, MapStage stage) -> Result<InjectionResult> {
-    (void)mem.free(map_base);
+    release_alloc();
     Error e = error;
     if (e.stage == MapStage::None)
       e.stage = stage;
     return Result<InjectionResult>::err(e);
   };
 
-  // Local MAPPED-image buffer: SizeOfImage bytes, headers at 0 and each
-  // section's raw data at its VirtualAddress. prepare_mapped_image patches
-  // this buffer in mapped coordinates (RVA == offset) while reading source
-  // values from the file image; the staging write then ships it verbatim.
-  // (The previous file-layout buffer made every patch land at the wrong
-  // remote RVA -- TLS normalization and relocations never reached the
-  // mapped image, corrupting the heap via a garbage template size.)
-  if (size_of_image > (64ull << 20))
-    return fail(Error{ErrorCode::InvalidImage, "SizeOfImage too large"}, MapStage::Reloc);
-  std::vector<std::uint8_t> buffer(static_cast<std::size_t>(size_of_image), 0);
-  {
-    const std::uint64_t header_bytes = align_up64(image.size_of_headers(), 0x1000);
-    const std::uint64_t copy_len = std::min<std::uint64_t>({header_bytes, image.bytes().size(), size_of_image});
-    if (copy_len > 0)
-      std::memcpy(buffer.data(), image.bytes().data(), static_cast<std::size_t>(copy_len));
-    for (const auto& sec : image.sections())
-    {
-      if (sec.raw_size == 0 || sec.raw_ptr + sec.raw_size > image.bytes().size())
-        continue;
-      if (sec.virtual_address + sec.raw_size > size_of_image)
-        continue;
-      std::memcpy(buffer.data() + sec.virtual_address, image.bytes().data() + sec.raw_ptr,
-                  static_cast<std::size_t>(sec.raw_size));
-    }
-  }
-  std::uint64_t cookie_va = 0;
-  auto write_buffer = [&buffer](std::uint64_t rva, const void* data, std::size_t size) -> Result<void> {
-    if (rva > buffer.size() || size > buffer.size() - static_cast<std::size_t>(rva))
-      return Result<void>::err(ErrorCode::InvalidImage, "mapped patch out of range");
-    std::memcpy(buffer.data() + rva, data, size);
-    return Result<void>::ok();
-  };
-  if (auto prep = prepare_mapped_image(image, map_base, write_buffer, cookie_va); !prep)
-    return fail(prep.error(), MapStage::Reloc);
+  if (process.arch() == Arch::X86 &&
+      (image_base > 0xFFFFFFFFull ||
+       static_cast<std::uint64_t>(image_base) + size_of_image > 0x100000000ull))
+    return fail(Error{ErrorCode::RemoteAddressOutOfRange, "image base exceeds x86 address space"}, MapStage::Map);
 
-  if (auto w = mem.write(map_base, buffer.data(), buffer.size()); !w)
-    return fail(w.error(), MapStage::Map);
+  // Apply the host-side stages: for a section view, patch the mapped view in
+  // place through RemoteMemory; for a private allocation, patch a local
+  // mapped-image buffer and then ship it in one write.
+  std::uint64_t cookie_va = 0;
+  if (alloc_kind == RemoteAllocKind::SectionView)
+  {
+    const std::uintptr_t base_capture = image_base;
+    auto write_remote = [&mem, base_capture](std::uint64_t rva, const void* data,
+                                             std::size_t size) -> Result<void> {
+      const std::uint64_t addr = static_cast<std::uint64_t>(base_capture) + rva;
+      if (addr > std::numeric_limits<std::uintptr_t>::max())
+        return Result<void>::err(ErrorCode::OutOfBounds, "mapped patch RVA out of range");
+      return mem.write(static_cast<std::uintptr_t>(addr), data, size);
+    };
+    if (auto prep = prepare_mapped_image(image, image_base, write_remote, cookie_va); !prep)
+      return fail(prep.error(), MapStage::Reloc);
+  }
+  else
+  {
+    // Local MAPPED-image buffer: SizeOfImage bytes, headers at 0 and each
+    // section's raw data at its VirtualAddress. prepare_mapped_image patches
+    // this buffer in mapped coordinates (RVA == offset) while reading source
+    // values from the file image; the staging write then ships it verbatim.
+    std::vector<std::uint8_t> buffer(static_cast<std::size_t>(size_of_image), 0);
+    {
+      const std::uint64_t header_bytes = align_up64(image.size_of_headers(), 0x1000);
+      const std::uint64_t copy_len = std::min<std::uint64_t>({header_bytes, image.bytes().size(), size_of_image});
+      if (copy_len > 0)
+        std::memcpy(buffer.data(), image.bytes().data(), static_cast<std::size_t>(copy_len));
+      for (const auto& sec : image.sections())
+      {
+        if (sec.raw_size == 0 || sec.raw_ptr + sec.raw_size > image.bytes().size())
+          continue;
+        if (sec.virtual_address + sec.raw_size > size_of_image)
+          continue;
+        std::memcpy(buffer.data() + sec.virtual_address, image.bytes().data() + sec.raw_ptr,
+                    static_cast<std::size_t>(sec.raw_size));
+      }
+    }
+    auto write_buffer = [&buffer](std::uint64_t rva, const void* data, std::size_t size) -> Result<void> {
+      if (rva > buffer.size() || size > buffer.size() - static_cast<std::size_t>(rva))
+        return Result<void>::err(ErrorCode::InvalidImage, "mapped patch out of range");
+      std::memcpy(buffer.data() + rva, data, size);
+      return Result<void>::ok();
+    };
+    if (auto prep = prepare_mapped_image(image, image_base, write_buffer, cookie_va); !prep)
+      return fail(prep.error(), MapStage::Reloc);
+    if (auto w = mem.write(image_base, buffer.data(), buffer.size()); !w)
+      return fail(w.error(), MapStage::Map);
+  }
+
   // (Protect stage happens AFTER the stub runs: IAT must stay writable.
   //  See the protect block below the engine call.)
-
-
 
   // Build the request block and run the in-target tail.
   const auto imports = image.directory(1);
@@ -705,7 +820,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   if (image.entry_point_rva() != 0)
   {
     std::uint8_t probe{};
-    const std::uintptr_t probe_addr = map_base + image.entry_point_rva();
+    const std::uintptr_t probe_addr = image_base + image.entry_point_rva();
     if (auto r = mem.read(probe_addr, &probe, 1); !r)
     {
       (void)mem.free(result_slot);
@@ -721,7 +836,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
         using Traits = typename std::decay_t<decltype(cc)>::TraitsType;
         (void)cc.template emit_module<codegen::ManualMapModule<Traits>>();
       },
-      [&, map_base, result_slot](const remote::RemoteExecutor::DeployInfo& info)
+      [&, image_base, result_slot](const remote::RemoteExecutor::DeployInfo& info)
           -> Result<std::pair<std::uint64_t, std::uint64_t>> {
         const std::uint64_t routine = info.symbol_address("ManualMap");
         const std::uint64_t request_addr = info.symbol_address("ManualMapRequest");
@@ -729,12 +844,12 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
           return Result<std::pair<std::uint64_t, std::uint64_t>>::err(
               ErrorCode::InternalError, "ManualMap or ManualMapRequest symbol not emitted");
 
-        const std::uint64_t delta = map_base - image.image_base();
+        const std::uint64_t delta = image_base - image.image_base();
         const std::uint64_t nt_status_addr = info.context_address + (process.arch() == Arch::X64 ? 0x38 : 0x24);
 
         auto fill = [&](auto& req) -> bool {
           using ReqPtr = typename std::decay_t<decltype(req)>::Ptr;
-          req.image_base = static_cast<ReqPtr>(map_base);
+          req.image_base = static_cast<ReqPtr>(image_base);
           req.delta = static_cast<ReqPtr>(delta);
           req.image_size = size_of_image;
           req.reloc_rva = 0;
@@ -788,7 +903,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     if (e.code != ErrorCode::Timeout)
     {
       (void)mem.free(result_slot);
-      (void)mem.free(map_base);
+      release_alloc();
     }
     return Result<InjectionResult>::err(e);
   }
@@ -803,7 +918,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     e.win32_error = outcome.value().win32_error;
     e.stage = failed_stage;
     (void)mem.free(result_slot);
-    (void)mem.free(map_base);
+    release_alloc();
     return Result<InjectionResult>::err(e);
   }
 
@@ -820,19 +935,32 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   // each section + the header page to its loader protection. Protecting any
   // earlier would break the import walk (the IAT lives in a RW-by-
   // characteristics section), so this runs last, before returning with the
-  // image resident.
+  // image resident. First make the whole image range PAGE_READONLY so gaps
+  // and headers are never left RWX, then apply per-section protections.
   {
     const std::uint32_t page = 0x1000;
-    if (auto pr = mem.protect(map_base, page, PAGE_READONLY); !pr)
+    if (auto pr = mem.protect(image_base, static_cast<std::size_t>(size_of_image), PAGE_READONLY); !pr)
       return fail(pr.error(), MapStage::Protect);
     for (const auto& sec : image.sections())
     {
       const std::uint64_t span = sec.virtual_size != 0 ? sec.virtual_size : sec.raw_size;
       if (span == 0)
         continue;
-      const std::uintptr_t addr = map_base + align_up64(sec.virtual_address, page);
-      const std::size_t size = static_cast<std::size_t>(align_up64(span, page));
+      const std::uint64_t start = static_cast<std::uint64_t>(sec.virtual_address) & ~(page - 1ull);
+      const std::uint64_t end =
+          align_up64(static_cast<std::uint64_t>(sec.virtual_address) + span, page);
+      if (end <= start)
+        continue;
+      const std::uintptr_t addr = image_base + start;
+      const std::size_t size = static_cast<std::size_t>(end - start);
       if (auto pr = mem.protect(addr, size, section_protect(sec.characteristics)); !pr)
+        return fail(pr.error(), MapStage::Protect);
+    }
+    // Shifted-private allocations have a prefix outside the image; lock it
+    // down so no staging RWX remains.
+    if (shift != 0)
+    {
+      if (auto pr = mem.protect(alloc_base, static_cast<std::size_t>(shift), PAGE_NOACCESS); !pr)
         return fail(pr.error(), MapStage::Protect);
     }
   }
@@ -842,9 +970,9 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   result.win32_error = outcome.value().win32_error;
   result.stage = to_map_stage(outcome.value().stage);
   result.timed_out = outcome.value().timed_out;
-  result.remote_alloc_base = map_base;
-  result.remote_alloc_size = static_cast<std::size_t>(size_of_image);
-  result.remote_alloc_kind = RemoteAllocKind::PrivateAllocation;
+  result.remote_alloc_base = alloc_base;
+  result.remote_alloc_size = static_cast<std::size_t>(total_size);
+  result.remote_alloc_kind = alloc_kind;
   result.module_result = static_cast<std::int64_t>(dllmain_result_value);
   return Result<InjectionResult>::ok(result);
 }

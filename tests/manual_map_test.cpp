@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #include "vein/pe/image.hpp"
 #include "vein/process/process.hpp"
@@ -284,9 +285,149 @@ void test_manual_map_same_arch(vein::Process& self)
   // slot when the stub returns; main-thread slot for _tls_index stays NULL
   // and calling it would deref NULL by design.
 
-  // Rollback discipline: free the mapped image remotely (test owns it).
-  if (base != 0)
-    check(::VirtualFree(reinterpret_cast<void*>(base), 0, MEM_RELEASE) != FALSE, "mapped image freed");
+  // M9 section mapping default for file-backed images.
+  check(res.value().remote_alloc_kind == vein::RemoteAllocKind::SectionView,
+        "file-backed ManualMap uses SectionView");
+  check(res.value().remote_alloc_base == base, "SectionView alloc base == image base");
+  MEMORY_BASIC_INFORMATION mbi{};
+  if (::VirtualQuery(reinterpret_cast<void*>(base), &mbi, sizeof(mbi)) != 0)
+  {
+    // A SEC_IMAGE section view reports MEM_IMAGE (0x1000000); a non-image
+    // section view reports MEM_MAPPED (0x40000). Either proves the image is
+    // backed by a section view rather than a private allocation.
+    std::printf("    mapped view type=0x%lX protect=0x%lX\n", mbi.Type, mbi.Protect);
+    check(mbi.Type == MEM_IMAGE || mbi.Type == MEM_MAPPED, "mapped view type is image/mapped (not MEM_PRIVATE)");
+  }
+
+  // Rollback discipline: release the mapped image via the public helper.
+  check(vein::release_image(self, res.value()).success(), "release_image succeeds");
+  MEMORY_BASIC_INFORMATION after{};
+  const bool released = ::VirtualQuery(reinterpret_cast<void*>(base), &after, sizeof(after)) == 0 ||
+                        after.State == MEM_FREE;
+  check(released, "released section view is no longer mapped");
+}
+
+void test_manual_map_copy_fallback(vein::Process& self)
+{
+  std::printf("[manualmap] memory image uses allocate+copy fallback\n");
+  const auto path = exe_dir() / "vein_fixture_native.dll";
+  std::vector<std::uint8_t> data;
+  {
+    std::FILE* f = nullptr;
+    if (::_wfopen_s(&f, path.c_str(), L"rb") == 0 && f != nullptr)
+    {
+      std::fseek(f, 0, SEEK_END);
+      const long len = std::ftell(f);
+      std::fseek(f, 0, SEEK_SET);
+      if (len > 0)
+      {
+        data.resize(static_cast<std::size_t>(len));
+        (void)std::fread(data.data(), 1, data.size(), f);
+      }
+      std::fclose(f);
+    }
+  }
+  check(!data.empty(), "fixture bytes read");
+  if (data.empty())
+    return;
+  auto img = vein::Image::from_memory(data);
+  check(img.success(), "memory image parses");
+  if (!img)
+    return;
+  auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
+                          vein::ExecutionType::NtCreateThreadEx);
+  check(res.success(), "ManualMap(memory image) succeeds");
+  if (!res)
+  {
+    std::printf("    error: %s (code %u stage %u)\n", res.error().message.c_str(),
+                static_cast<unsigned>(res.error().code), static_cast<unsigned>(res.error().stage));
+    return;
+  }
+  const std::uintptr_t base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
+  check(res.value().remote_alloc_kind == vein::RemoteAllocKind::PrivateAllocation,
+        "memory image falls back to PrivateAllocation");
+  MEMORY_BASIC_INFORMATION mbi{};
+  if (::VirtualQuery(reinterpret_cast<void*>(base), &mbi, sizeof(mbi)) != 0)
+    check(mbi.Type == MEM_PRIVATE, "fallback allocation type is MEM_PRIVATE");
+  const std::uint32_t magic_rva = resolve_export_rva(img.value(), "magic_value");
+  if (magic_rva != 0)
+  {
+    const auto fn = reinterpret_cast<FnU32>(base + magic_rva);
+    check(fn() == 0x4D414749u, "fallback magic_value() works");
+  }
+  check(vein::release_image(self, res.value()).success(), "fallback release_image succeeds");
+}
+
+void test_manual_map_shift(vein::Process& self, std::uint32_t requested_shift, std::uint32_t expected_shift)
+{
+  std::printf("[manualmap] image_shift=%u (expect alloc_base + %u)\n", requested_shift, expected_shift);
+  const auto path = exe_dir() / "vein_fixture_native.dll";
+  auto img = vein::Image::load_file(path);
+  check(img.success(), "fixture image loads");
+  if (!img)
+    return;
+  vein::Options opts{};
+  opts.image_shift = requested_shift;
+  auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
+                          vein::ExecutionType::NtCreateThreadEx, opts);
+  check(res.success(), "ManualMap(shifted) succeeds");
+  if (!res)
+  {
+    std::printf("    error: %s (code %u stage %u)\n", res.error().message.c_str(),
+                static_cast<unsigned>(res.error().code), static_cast<unsigned>(res.error().stage));
+    return;
+  }
+  const std::uintptr_t image_base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
+  const std::uintptr_t alloc_base = res.value().remote_alloc_base;
+  check(res.value().remote_alloc_kind == vein::RemoteAllocKind::PrivateAllocation,
+        "shifted image uses PrivateAllocation");
+  check(image_base == alloc_base + expected_shift, "image_base == remote_alloc_base + shift");
+  const std::size_t total =
+      static_cast<std::size_t>(expected_shift) + static_cast<std::size_t>(img.value().size_of_image());
+  check(res.value().remote_alloc_size == total, "remote_alloc_size == shift + SizeOfImage");
+
+  const std::uint32_t magic_rva = resolve_export_rva(img.value(), "magic_value");
+  const std::uint32_t self_rva = resolve_export_rva(img.value(), "self_addr_value");
+  check(magic_rva != 0 && self_rva != 0, "shift exports resolve");
+  if (magic_rva != 0)
+  {
+    const auto fn = reinterpret_cast<FnU32>(image_base + magic_rva);
+    check(fn() == 0x4D414749u, "shifted magic_value() works");
+  }
+  if (self_rva != 0)
+  {
+    const auto fn = reinterpret_cast<FnU64>(image_base + self_rva);
+    check(fn() == static_cast<std::uint64_t>(image_base), "shifted DllMain instance == shifted image base");
+  }
+
+  // Prefix must not be accessible (PAGE_NOACCESS) and nothing may remain RWX.
+  if (alloc_base != 0 && expected_shift != 0)
+  {
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (::VirtualQuery(reinterpret_cast<void*>(alloc_base), &mbi, sizeof(mbi)) != 0)
+      check((mbi.Protect & 0xFF) == PAGE_NOACCESS, "shift prefix is PAGE_NOACCESS");
+  }
+  bool rwx = false;
+  std::uintptr_t addr = alloc_base;
+  const std::uintptr_t end = alloc_base + total;
+  MEMORY_BASIC_INFORMATION wi{};
+  while (addr < end && ::VirtualQuery(reinterpret_cast<void*>(addr), &wi, sizeof(wi)) != 0)
+  {
+    const DWORD prot = wi.Protect & 0xFF;
+    if (prot == PAGE_EXECUTE_READWRITE || prot == PAGE_EXECUTE_WRITECOPY)
+      rwx = true;
+    const std::uintptr_t next = reinterpret_cast<std::uintptr_t>(wi.BaseAddress) + wi.RegionSize;
+    if (next <= addr)
+      break;
+    addr = next;
+  }
+  check(!rwx, "shifted allocation has no RWX pages");
+
+  check(vein::release_image(self, res.value()).success(), "shifted release_image succeeds");
+  MEMORY_BASIC_INFORMATION after{};
+  const bool released = ::VirtualQuery(reinterpret_cast<void*>(alloc_base), &after, sizeof(after)) == 0 ||
+                        after.State == MEM_FREE;
+  check(released, "shifted allocation released");
 }
 
 void test_manual_map_dllmain_false(vein::Process& self)
@@ -352,8 +493,10 @@ void test_manual_map_seh(vein::Process& self)
       const auto fn = reinterpret_cast<FnU32>(base + seh_rva);
       check(fn() == 0x5E4A5E4Au, "seh_probe_value() == 0x5E4A5E4A (mapped)");
     }
-    if (base != 0)
-      check(::VirtualFree(reinterpret_cast<void*>(base), 0, MEM_RELEASE) != FALSE, "mapped image freed");
+    if (vein::release_image(self, res.value()).success())
+      check(true, "mapped image released");
+    else
+      check(false, "mapped image release succeeds");
   }
 }
 
@@ -490,9 +633,16 @@ int main(int argc, char** argv)
     test_manual_map_same_arch(self.value());
   if (only == "mmf" || only.empty())
     test_manual_map_dllmain_false(self.value());
+  if (only == "fallback" || only.empty())
+    test_manual_map_copy_fallback(self.value());
+  if (only == "shift" || only.empty())
+  {
+    test_manual_map_shift(self.value(), 0x10000u, 0x10000u);
+    test_manual_map_shift(self.value(), 0x20001u, 0x30000u);
+  }
   if (only == "facade" || only.empty())
     test_facade_option_validation(self.value());
-  if (only == "seh")
+  if (only == "seh" || only.empty())
     test_manual_map_seh(self.value());
   if (only == "cross" || only.empty())
   {

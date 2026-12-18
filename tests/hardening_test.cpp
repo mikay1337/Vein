@@ -103,9 +103,7 @@ void test_stress(vein::Process& self, int iterations)
       break;
     }
     ++ok_count;
-    const std::uintptr_t base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
-    if (base != 0)
-      ::VirtualFree(reinterpret_cast<void*>(base), 0, MEM_RELEASE);
+    (void)vein::release_image(self, res.value());
   }
   check(ok_count == iterations, "stress iterations all succeeded");
   const DWORD handles_after = handle_count();
@@ -210,7 +208,7 @@ void test_rwx_residue(vein::Process& self)
   const std::size_t size = static_cast<std::size_t>(img.value().size_of_image());
   check(base != 0 && size != 0 && !region_rwx(base, size), "mapped image has no RWX pages");
   if (base != 0)
-    ::VirtualFree(reinterpret_cast<void*>(base), 0, MEM_RELEASE);
+    (void)vein::release_image(self, res.value());
 }
 
 int main(int argc, char** argv)
