@@ -8,3 +8,4 @@ EXPORTS
     thread_local_value
     self_addr_value
     seh_probe_value
+    seh_probe_remote

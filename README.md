@@ -315,7 +315,7 @@ Validated enumeration of all processes/threads
 | x64 → x64 | yes | yes | yes | yes |
 | x64 → x86 | yes | yes | yes | yes (WOW64 context) |
 | x86 → x86 | yes | yes | yes | yes |
-| x86 → x64 | yes (low regions) | yes (low image) | yes | **no** — `ErrorCode::UnsupportedCrossBitness` |
+| x86 → x64 | parse only | parse only | **no** — WOW64 cannot create threads in a native x64 target (`STATUS_ACCESS_DENIED`) | **no** — `ErrorCode::UnsupportedCrossBitness` |
 
 Image arch must match target arch (`ErrorCode::ArchMismatch` otherwise).
 `LoadLibraryExW` / `LdrLoadDll` follow the same matrix as `LoadLibraryX`
@@ -343,14 +343,23 @@ everywhere until the per-build resolver lands.
 - Internal ntdll loader APIs (`LdrpLoadDll`, `LdrpLoadDllInternal`) return
   `ErrorCode::Unsupported` (no exported entry point; per-build pattern-scan
   resolver not yet implemented).
-- x86 ManualMap exception support is conservative (no `RUNTIME_FUNCTION`
-  registration, matching SEH-less x86 semantics).
+- x86 ManualMap exception support uses frame-based SEH (no
+  `RUNTIME_FUNCTION` table; x86 has none). The fixture's `seh_probe_value`
+  / `seh_probe_remote` exports verify that a raised exception is handled in
+  the mapped image on x86 (including x64 host -> x86 target, M9.7). x64
+  continues to register the mapped image's exception table through
+  `RtlAddFunctionTable`.
+- Cross-arch x86 host -> x64 target: a WOW64 process cannot create a thread
+  in a native x64 target (`NtCreateThreadEx` returns `STATUS_ACCESS_DENIED`),
+  so injection/remote execution there is not functional (the image still
+  parses and low-allocation helpers exist; the API reports the NTSTATUS error
+  explicitly).
 
 ## Internals
 
 Not part of the stable API: `vein::codegen` (asmjit module system,
 in-target PEB/export resolver, ManualMap shellcode), `vein::remote`
 (deployment/execution engine), `vein::nt` (dynamic ntdll resolver). See
-`docs/PRD.md` for the design and milestone notes (M0–M6); deferred work
+`docs/PRD.md` for the design and milestone notes (M0–M9); deferred work
 lives in `docs/M8-NOTES.md`, `docs/M9-PLAN.md`, and `docs/M9-FUTURE-TASKS.md`
 (loader-owned TLS rollback).

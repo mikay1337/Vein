@@ -82,6 +82,24 @@ extern "C" __declspec(dllexport) std::uint32_t __stdcall seh_probe_value()
   }
 }
 
+// Same probe with one (ignored) argument. Needed when the mapped image is
+// invoked from a remote target thread via BasicExecution, whose routine
+// contract is `Ptr routine(Ptr)` and relies on the callee cleaning the
+// argument on x86 (stdcall ret 4). A zero-argument stdcall would return
+// with `ret 0` and unbalance the stub stack.
+extern "C" __declspec(dllexport) std::uint32_t __stdcall seh_probe_remote(std::uint32_t)
+{
+  __try
+  {
+    ::RaiseException(0x43210001u, 0, 0, nullptr);
+    return 0u;
+  }
+  __except (::GetExceptionCode() == 0x43210001u ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+  {
+    return 0x5E4A5E4Au;
+  }
+}
+
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
 {
   (void)reserved;

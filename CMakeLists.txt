@@ -122,5 +122,8 @@ if(VEIN_BUILD_TESTS)
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
       "${_vein_cross_dir}/Release/vein_fixture_fail_${_vein_cross_tag}.dll"
       "$<TARGET_FILE_DIR:vein_manual_map_test>/vein_fixture_fail_${_vein_cross_tag}.dll"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${_vein_cross_dir}/Release/vein_target_${_vein_cross_tag}.exe"
+      "$<TARGET_FILE_DIR:vein_manual_map_test>/vein_target_${_vein_cross_tag}.exe"
     COMMENT "Staging cross-arch fixture DLLs next to vein_manual_map_test")
 endif()

@@ -93,6 +93,8 @@ void test_stress(vein::Process& self, int iterations)
 
   const DWORD handles_before = handle_count();
   int ok_count = 0;
+  int released = 0;
+  int loader_owned = 0;
   for (int i = 0; i < iterations; ++i)
   {
     auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
@@ -103,9 +105,27 @@ void test_stress(vein::Process& self, int iterations)
       break;
     }
     ++ok_count;
-    (void)vein::release_image(self, res.value());
+    if (res.value().loader_tls_owned)
+    {
+      // M9.6 loader-owned TLS: the image is referenced by the target loader
+      // lists, so this host must NOT release it (rollback deferred). Assert
+      // the refusal is explicit instead of silently unmapping.
+      ++loader_owned;
+      const auto rel = vein::release_image(self, res.value());
+      if (!rel.success() && rel.error().code == vein::ErrorCode::Unsupported)
+        ++released;
+    }
+    else if (vein::release_image(self, res.value()).success())
+    {
+      ++released;
+    }
   }
   check(ok_count == iterations, "stress iterations all succeeded");
+  // Every result is either released (manual TLS) or explicitly refused
+  // (loader-owned TLS, rollback deferred) - never silently mishandled.
+  check(released == iterations, "every stress result is released or refused explicitly");
+  if (loader_owned > 0)
+    std::printf("    loader-owned TLS results: %d (release refused, rollback deferred)\n", loader_owned);
   const DWORD handles_after = handle_count();
   std::printf("    handles before=%lu after=%lu\n", handles_before, handles_after);
   check(handles_after <= handles_before + 4, "no handle leak beyond transient noise");
@@ -207,6 +227,17 @@ void test_rwx_residue(vein::Process& self)
   const std::uintptr_t base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
   const std::size_t size = static_cast<std::size_t>(img.value().size_of_image());
   check(base != 0 && size != 0 && !region_rwx(base, size), "mapped image has no RWX pages");
+  // M9.6 loader metadata must also be non-executable, whether embedded in the
+  // private allocation tail or held in a separate SectionView aux block.
+  if (res.value().loader_tls_owned && res.value().remote_loader_aux_base != 0)
+  {
+    check(!region_rwx(res.value().remote_loader_aux_base, res.value().remote_loader_aux_size),
+          "loader metadata block has no RWX pages");
+    // Scan the full private allocation (image + embedded tail) too.
+    if (res.value().remote_alloc_kind == vein::RemoteAllocKind::PrivateAllocation)
+      check(!region_rwx(res.value().remote_alloc_base, res.value().remote_alloc_size),
+            "private allocation (image + embedded tail) has no RWX pages");
+  }
   if (base != 0)
     (void)vein::release_image(self, res.value());
 }

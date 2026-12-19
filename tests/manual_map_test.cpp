@@ -24,6 +24,7 @@
 
 #include "vein/pe/image.hpp"
 #include "vein/process/process.hpp"
+#include "vein/remote/engine.hpp"
 #include "vein/vein.hpp"
 
 namespace
@@ -765,6 +766,104 @@ void test_manual_map_seh(vein::Process& self)
   }
 }
 
+// M9.7: real cross-arch ManualMap SEH check. Spawns the opposite-arch
+// target helper, injects the matching-arch fixture DLL into it, then runs the
+// fixture's `seh_probe_remote` export on a target thread via BasicExecution.
+// On x64 this relies on the mapped image's RUNTIME_FUNCTION table
+// (RtlAddFunctionTable); on x86 it exercises frame-based SEH dispatch. This
+// is the regression that the old self-injection test could not cover across
+// the WOW64 boundary.
+void test_seh_cross_arch_target()
+{
+  // M9.7 targets the x64 host -> x86 target direction (the one Windows
+  // supports: a WOW64 host can create threads in an x86 target). The reverse
+  // direction is blocked by the OS itself -- a WOW64 (x86) host cannot create
+  // a thread in a native x64 process (NtCreateThreadEx returns
+  // STATUS_ACCESS_DENIED / 0xC0000022) -- so there is nothing to exercise
+  // there; record the skip instead of failing on a platform limitation.
+#if !defined(_M_X64)
+  std::printf("[manualmap] cross-arch SEH target: skipped on x86 host "
+              "(WOW64 cannot create threads in an x64 target)\n");
+  return;
+#endif
+  const char* target_name = "vein_target_x86.exe";
+  const char* fixture_name = "vein_fixture_x86.dll";
+  std::printf("[manualmap] cross-arch SEH target (%s -> %s)\n", target_name, fixture_name);
+  const auto target_path = exe_dir() / target_name;
+  const auto fixture_path = exe_dir() / fixture_name;
+  if (!std::filesystem::exists(target_path) || !std::filesystem::exists(fixture_path))
+  {
+    std::printf("  [skip] target/fixture not present in build tree\n");
+    return;
+  }
+  auto img = vein::Image::load_file(fixture_path);
+  check(img.success(), "cross SEH fixture image loads");
+  if (!img)
+    return;
+
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  std::wstring cmd = target_path.wstring();
+  if (!::CreateProcessW(target_path.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0,
+                        nullptr, nullptr, &si, &pi))
+  {
+    check(false, "cross SEH target process starts");
+    return;
+  }
+  ::CloseHandle(pi.hThread);
+  check(true, "cross SEH target process starts");
+  // Wait briefly for the target to initialize before injecting.
+  ::Sleep(200);
+
+  auto proc = vein::Process::open(pi.dwProcessId);
+  check(proc.success(), "cross SEH target process opens");
+  if (proc)
+  {
+    check(proc.value().arch() == img.value().arch(), "cross SEH target arch matches fixture arch");
+    auto res = vein::inject(proc.value(), img.value(), vein::InjectionType::ManualMap,
+                            vein::ExecutionType::NtCreateThreadEx);
+    check(res.success(), "cross SEH ManualMap inject succeeds");
+    if (res)
+    {
+      const std::uint32_t seh_rva = resolve_export_rva(img.value(), "seh_probe_remote");
+      check(seh_rva != 0, "cross SEH export seh_probe_remote RVA resolves");
+      if (seh_rva != 0)
+      {
+        const std::uint64_t remote_fn =
+            static_cast<std::uint64_t>(res.value().image_base_or_module) + seh_rva;
+        vein::Options opts{};
+        opts.timeout = std::chrono::milliseconds(5000);
+        vein::remote::RemoteExecutor executor(proc.value());
+        auto outcome = executor.execute(vein::remote::ExecutionMethod::NtCreateThreadEx,
+                                        img.value().arch(), remote_fn, 0u, opts);
+        check(outcome.success(), "cross SEH remote call executes");
+        if (outcome)
+        {
+          std::printf("    cross SEH remote result=0x%llX\n",
+                      static_cast<unsigned long long>(outcome.value().result));
+          check(outcome.value().result == 0x5E4A5E4Au,
+                "cross SEH probe handled exception on target (0x5E4A5E4A)");
+        }
+        else
+        {
+          std::printf("    error: %s (code %u nt 0x%08X)\n", outcome.error().message.c_str(),
+                      static_cast<unsigned>(outcome.error().code), outcome.error().nt_status);
+        }
+      }
+    }
+    else if (res.error().message.size() > 0)
+    {
+      std::printf("    error: %s (code %u stage %u nt 0x%08X)\n", res.error().message.c_str(),
+                  static_cast<unsigned>(res.error().code), static_cast<unsigned>(res.error().stage),
+                  res.error().nt_status);
+    }
+  }
+  ::TerminateProcess(pi.hProcess, 0);
+  ::WaitForSingleObject(pi.hProcess, 5000);
+  ::CloseHandle(pi.hProcess);
+}
+
 void test_facade_option_validation(vein::Process& self)
 {
   std::printf("[facade] option validation\n");
@@ -911,6 +1010,8 @@ int main(int argc, char** argv)
     test_facade_option_validation(self.value());
   if (only == "seh" || only.empty())
     test_manual_map_seh(self.value());
+  if (only == "crossseh" || only.empty())
+    test_seh_cross_arch_target();
   if (only == "cross" || only.empty())
   {
 #if defined(_M_X64)

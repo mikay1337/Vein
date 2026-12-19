@@ -188,8 +188,10 @@ dan melakukan rollback (free image) bila memungkinkan:
 4. **Imports**: normal + delay import; resolusi via resolver target; tangani ordinal;
    tulis IAT dengan validasi batas.
 5. **Exception**: x64 — VEH self-contained (data berada di dalam blok yang dicopy) +
-   `RtlAddVectoredExceptionHandler` + `RtlAddFunctionTable`. x86 — penanganan
-   konservatif (tanpa `RUNTIME_FUNCTION`).
+   `RtlAddVectoredExceptionHandler` + `RtlAddFunctionTable`. x86 — frame-based
+   SEH (tanpa `RUNTIME_FUNCTION`; x86 tidak punya tabel itu), diverifikasi lewat
+   fixture `seh_probe_value`/`seh_probe_remote` (M9.7), termasuk x64 host → x86
+   target.
 6. **TLS**: `LdrpHandleTlsData` via scan ntdll target, panggil callback, unlink dari
    `LdrpTlsList`; fallback manual (index + callback thread saat ini) atau error tahap
    TLS yang eksplisit.
@@ -368,7 +370,7 @@ berlebih.
 | x64 → x64 | ya | ya | ya | ya |
 | x64 → x86 | ya | ya | ya | ya (WOW64 context) |
 | x86 → x86 | ya | ya | ya | ya |
-| x86 → x64 | ya (region remote low) | ya (image low) | ya | **tidak** — error `UnsupportedCrossBitness` |
+| x86 → x64 | parse saja | parse saja | **tidak** — WOW64 tidak bisa `NtCreateThreadEx` ke target x64 native (`STATUS_ACCESS_DENIED`) | **tidak** — error `UnsupportedCrossBitness` |
 
 Catatan post-v1: matriks untuk metode baru (FR-12/FR-13) menyusul per metode
 saat diimplementasikan; default untuk kombinasi yang belum terverifikasi
@@ -473,7 +475,7 @@ Keputusan kunci:
 | M6 | Hardening: stress test, failure-path test, dokumentasi akhir | Kriteria penerimaan terpenuhi |
 | M7 | Metode injeksi loader: `LoadLibraryExW` (flag), `LdrLoadDll`; internal `LdrpLoadDll`/`LdrpLoadDllInternal` ter-gate | Integration test loader |
 | M8 | Metode eksekusi tambahan: `QueueUserAPC`, `SetWindowsHookEx`, `KernelCallback`, `FakeVEH` — **ditunda** (WIP di branch `wip/m8-execution-methods`, lihat `docs/M8-NOTES.md`) | Integration test eksekusi baru |
-| M9 | Fitur ManualMap tambahan: section mapping, loader lock, shift image, clean data directories, TLS loader-owned, SEH x86 — **rencana di `docs/M9-PLAN.md`** | Integration test ManualMap lanjutan |
+| M9 | Fitur ManualMap tambahan: section mapping, loader lock, shift image, clean data directories, TLS loader-owned (jalur sukses; rollback ditunda — `docs/M9-FUTURE-TASKS.md`), SEH x86 — **selesai (M9.0–M9.8)** | Integration test ManualMap lanjutan |
 
 ---
 
@@ -485,7 +487,7 @@ Keputusan kunci:
 | Pattern scan `LdrpHandleTlsData` berubah antar build Windows | ManualMap gagal di tahap TLS | Scan di ntdll target + fallback manual + error tahap eksplisit |
 | Keterbatasan pointer 32-bit host saat mengakses target x64 >4 GB | Fitur gagal senyap | Kebijakan alokasi low + validasi alamat + error `RemoteAddressOutOfRange` |
 | Thread hijack mengganggu thread kritis | Target crash | Kriteria seleksi thread + rollback + verifikasi RIP/EIP sebelum free |
-| Perbedaan model exception SEH x86 vs x64 | Exception x86 tidak lengkap | Dokumentasikan dukungan konservatif; uji terpisah |
+| Perbedaan model exception SEH x86 vs x64 | Exception x86 tidak punya `RUNTIME_FUNCTION` | Frame-based SEH diverifikasi fixture (M9.7); x64 tetap `RtlAddFunctionTable`; uji cross-arch x64→x86 |
 | API internal ntdll (`LdrpLoadDll`, `LdrpLoadDllInternal`, `LdrpHandleTlsData`) berubah antar build Windows | RVA/signature salah → crash target | Gate TimeDateStamp ntdll target + validasi prologue; fallback manual/error eksplisit; tidak pernah menebak alamat |
 | Metode eksekusi non-thread (`SetWindowsHookEx`, `KernelCallback`, `FakeVEH`) bergantung GUI-thread / undocumented callback / exception terpicu | Hang, proses target mati, atau stub UAF | Prasyarat terverifikasi sebelum trigger; timeout + quarantine (tidak free) pada keraguan; uji terisolasi per metode |
 | Clean data directories / shift image menyentuh citra setelah DllMain | Merusak IAT/tabel exception yang sudah terdaftar | Jalankan setelah Protect; jangan sentuh direktori yang masih direferensikan runtime; verifikasi fixture |

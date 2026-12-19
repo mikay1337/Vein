@@ -1,6 +1,7 @@
 # Rencana M9 — Fitur ManualMap tambahan (FR-14)
 
-**Status:** persiapan mulai (belum ada implementasi M9).
+**Status:** SELESAI (M9.0–M9.8 terimplementasi; rollback TLS loader-owned
+ditunda ke `docs/M9-FUTURE-TASKS.md`).
 **Baseline:** `dev` @ `bf3c953` (M7 selesai; M8 ditunda di
 `wip/m8-execution-methods`, lihat `docs/M8-NOTES.md`).
 **Tanggal:** 2026-12-19
@@ -279,6 +280,17 @@ Rekomendasi awal (bisa diubah sebelum implementasi dimulai):
   dan mengembalikan tag hasil; verifikasi di x86 host→x86 target dan
   x64 host→x86 target (fixture cross). Tambah regression x64 untuk unwind/
   exception existing.
+- Implementasi M9.7 (hasil): x86 sudah memakai frame-based SEH secara
+  default (tidak ada tabel `RUNTIME_FUNCTION` yang perlu didaftarkan), jadi
+  tidak ada perubahan mekanisme; yang ditambahkan adalah **verifikasi nyata
+  cross-arch**: fixture `vein_target_x86.exe` (target helper) di-spawn dari
+  host x64, lalu fixture x86 di-ManualMap dan export `seh_probe_remote`
+  dijalankan lewat `RemoteExecutor` (`BasicExecution`). Probe mengembalikan
+  `0x5E4A5E4A` (exception tertangani) di target x86. `seh_probe_remote`
+  memakai satu argumen agar kontrak `Ptr routine(Ptr)` + `ret 4` stdcall
+  seimbang. Arah x86 host → x64 target tidak bisa diuji: WOW64 tidak boleh
+  `NtCreateThreadEx` ke proses x64 native (`STATUS_ACCESS_DENIED`), sehingga
+  test men-skip dengan pesan eksplisit.
 
 ## 5. Urutan implementasi & checkpoint commit
 
