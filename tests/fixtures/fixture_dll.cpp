@@ -17,6 +17,7 @@ volatile std::uint32_t g_magic_marker = 0x4D414749;  // 'MAGI' - reloc-free data
 volatile std::uint32_t g_dllmain_tag = 0;
 volatile std::uint32_t g_tls_cb_ran = 0;
 volatile std::uint64_t g_self_addr = 0;
+volatile std::uintptr_t g_dllmain_reserved = 0;
 
 __declspec(thread) std::uint32_t g_thread_local_slot = 0xABCDEF01u;
 
@@ -66,6 +67,12 @@ extern "C" __declspec(dllexport) std::uint64_t __stdcall self_addr_value()
   return g_self_addr;
 }
 
+// M10: lpReserved value the target received in DllMain(DLL_PROCESS_ATTACH).
+extern "C" __declspec(dllexport) std::uintptr_t __stdcall dllmain_reserved_value()
+{
+  return g_dllmain_reserved;
+}
+
 // M9 SEH probe: raises a private software exception and returns a tag from
 // the __except block. x64 needs the mapped image's RUNTIME_FUNCTION table
 // (RtlAddFunctionTable); x86 exercises frame-based SEH / SafeSEH dispatch.
@@ -102,10 +109,10 @@ extern "C" __declspec(dllexport) std::uint32_t __stdcall seh_probe_remote(std::u
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
 {
-  (void)reserved;
   if (reason == DLL_PROCESS_ATTACH)
   {
     g_self_addr = reinterpret_cast<std::uint64_t>(instance);
+    g_dllmain_reserved = reinterpret_cast<std::uintptr_t>(reserved);
     g_dllmain_tag = 0xD11A11u;
   }
   return TRUE;

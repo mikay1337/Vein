@@ -21,10 +21,20 @@ auto inject(Process& process, const Image& image, InjectionType method, Executio
 {
   const Arch image_arch = image.arch();
   const Arch target_arch = process.arch();
+  const OptionBits option_bits = resolved_option_bits(options);
 
-  if (options.flags != 0)
-    return Result<InjectionResult>::err(ErrorCode::Unsupported,
-                                        "unknown Options.flags bits set (no option flags are defined yet)");
+  // Scope the caller's user-defined log sink for this thread. Everything the
+  // pipeline logs (here and in injection_host.cpp) goes through VEIN_LOG*().
+  ScopedLogSink log_scope(options.log, options.log_context);
+  VEIN_LOG("inject: validating image/target/options");
+  if (option_bits & ~(kKnownOptionsMask | kUnsupportedOptionsMask))
+    return Result<InjectionResult>::err(
+        ErrorCode::Unsupported,
+        "unknown InjectionParam.options bits set (not a defined Cloak/ThreadCreation/ManualMap option)");
+  if (option_bits & kUnsupportedOptionsMask)
+    return Result<InjectionResult>::err(
+        ErrorCode::Unsupported,
+        "InjectionParam.options requests a cloaking/thread-creation/LinkModule option not implemented yet");
   if (options.load_flags & ~0x0000FE7Fu)
     return Result<InjectionResult>::err(ErrorCode::InvalidArgument,
                                         "unknown Options.load_flags bits set (not a LOAD_LIBRARY_* flag)");
@@ -32,6 +42,10 @@ auto inject(Process& process, const Image& image, InjectionType method, Executio
     return Result<InjectionResult>::err(ErrorCode::InvalidArgument, "Options.timeout must be non-negative");
   if (options.image_shift != 0)
   {
+    if (!has_option(option_bits, ManualMapOptions::ShiftModuleBase))
+      return Result<InjectionResult>::err(
+          ErrorCode::InvalidArgument,
+          "Options.image_shift requires ManualMapOptions::ShiftModuleBase (default on)");
     constexpr std::uint64_t kAllocGranularity = 0x10000ull;
     constexpr std::uint64_t kMaxImageShift = 16ull << 20;  // 16 MiB
     const std::uint64_t rounded = (static_cast<std::uint64_t>(options.image_shift) + kAllocGranularity - 1) &
@@ -58,6 +72,9 @@ auto inject(Process& process, const Image& image, InjectionType method, Executio
 
   if (!image.is_dll())
     return Result<InjectionResult>::err(ErrorCode::InvalidImage, "image is not a DLL");
+  VEIN_LOG_DEBUG("inject: validation passed (image={}, target={}, method={})",
+                 static_cast<int>(image.arch()), static_cast<int>(target_arch),
+                 static_cast<int>(method));
 
   const remote::ExecutionMethod exec_method =
       executor == ExecutionType::ThreadHijack ? remote::ExecutionMethod::ThreadHijack

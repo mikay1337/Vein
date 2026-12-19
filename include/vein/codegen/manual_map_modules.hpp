@@ -153,6 +153,9 @@ struct ManualMapModule
   static constexpr std::uint32_t kReqLoaderNtdllBase = Traits::is_x64 ? 0xA0 : 0x68;
   static constexpr std::uint32_t kReqLoaderNtdllSize = Traits::is_x64 ? 0xA8 : 0x6C;
   static constexpr std::uint32_t kReqLoaderPrologue = Traits::is_x64 ? 0xB0 : 0x70;
+  // M10 option bitmask (vein::OptionsType); only RunUnderLdrLock is read here.
+  static constexpr std::uint32_t kReqOptions = Traits::is_x64 ? 0x70 : 0x50;
+  static constexpr std::uint32_t kOptRunUnderLdrLock = 1u << 20;
   // TLS directory callback-array offset (PE32: +0x0C, PE32+: +0x18).
   static constexpr std::uint32_t kTlsCallbacks = Traits::is_x64 ? 0x18 : 0x0C;
 
@@ -311,6 +314,12 @@ struct ManualMapModule
     {
       auto lock_done = a.new_label();
       auto lock_fail = a.new_label();
+      // M10: ManualMapOptions::RunUnderLdrLock gates the lock. When the bit
+      // is clear `held` stays 0 so the epilogue skips LdrUnlockLoaderLock.
+      a.mov(x86::rax, x86::qword_ptr(x86::rbp, -0x48));
+      a.test(x86::dword_ptr(x86::rax, static_cast<std::int32_t>(kReqOptions)),
+             asmjit::Imm(static_cast<std::int32_t>(kOptRunUnderLdrLock)));
+      a.je(lock_done);
       resolve_export(l_ntdll_wide, l_ldrlock_name);
       a.test(x86::rax, x86::rax);
       a.je(lock_fail);
@@ -1119,6 +1128,11 @@ struct ManualMapModule
     {
       auto lock_done = a.new_label();
       auto lock_fail = a.new_label();
+      // M10: RunUnderLdrLock gate (see x64 comment); held stays 0 when clear.
+      a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x14));
+      a.test(x86::dword_ptr(x86::eax, static_cast<std::int32_t>(kReqOptions)),
+             asmjit::Imm(static_cast<std::int32_t>(kOptRunUnderLdrLock)));
+      a.je(lock_done);
       resolve_export(l_ntdll_wide, l_ldrlock_name);
       a.test(x86::eax, x86::eax);
       a.je(lock_fail);

@@ -58,7 +58,9 @@ struct ManualMapRequest
   Ptr context_ptr{0};           // ExecutionContext (stage/nt_status writeback)
   Ptr dllmain_result{0};        // DllMain BOOL on success
   Ptr status_slot{0};           // == context_ptr + 0x30 (nt_status), precomputed
-  std::uint32_t pad0{0};
+  // M10 option bitmask (vein::OptionsType). Read in-target for the only toggle
+  // the host cannot express by zeroing a request field: RunUnderLdrLock.
+  std::uint32_t option_bits{0};
 
   // --- M9.6 loader-owned TLS (append-only after pad0) ---
   // Fabricated LDR_DATA_TABLE_ENTRY lives in a host-owned remote block that
@@ -92,7 +94,8 @@ static_assert(offsetof(ManualMapRequest<TraitsX86>, entry_rva_or_abs) == 0x3C, "
 static_assert(offsetof(ManualMapRequest<TraitsX86>, context_ptr) == 0x44, "x86 req context_ptr");
 static_assert(offsetof(ManualMapRequest<TraitsX86>, dllmain_result) == 0x48, "x86 req dllmain_result");
 static_assert(offsetof(ManualMapRequest<TraitsX86>, status_slot) == 0x4C, "x86 req status_slot");
-static_assert(offsetof(ManualMapRequest<TraitsX64>, pad0) == 0x70, "x64 req pad0");
+static_assert(offsetof(ManualMapRequest<TraitsX86>, option_bits) == 0x50, "x86 req option_bits");
+static_assert(offsetof(ManualMapRequest<TraitsX64>, option_bits) == 0x70, "x64 req option_bits");
 static_assert(offsetof(ManualMapRequest<TraitsX64>, loader_entry) == 0x78, "x64 req loader_entry");
 static_assert(offsetof(ManualMapRequest<TraitsX64>, loader_aux_base) == 0x80, "x64 req loader_aux_base");
 static_assert(offsetof(ManualMapRequest<TraitsX64>, loader_aux_size) == 0x88, "x64 req loader_aux_size");

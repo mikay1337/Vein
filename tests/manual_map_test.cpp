@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <format>
 #include <string>
 #include <vector>
 
@@ -864,6 +865,177 @@ void test_seh_cross_arch_target()
   ::CloseHandle(pi.hProcess);
 }
 
+// M10: InjectionParam user data + user-defined log + ManualMap option bits.
+// Verifies that `user_data` reaches DllMain's lpReserved in the target, that
+// the host log callback receives stage/result messages with the caller's
+// context pointer, and that DefaultManualMapOptions-equivalent bits drive the
+// same pipeline (MapFromMemory copy path, CleanDataDir off keeps the import
+// directory, NoRunDllMain skips DllMain but still maps).
+void test_injection_param(vein::Process& self)
+{
+  std::printf("[params] InjectionParam user_data + log + option bits\n");
+  const auto path = exe_dir() / "vein_fixture_native.dll";
+
+  // 1) user_data -> lpReserved + log callback captures a terminal message.
+  {
+    auto img = vein::Image::load_file(path);
+    check(img.success(), "params fixture image loads");
+    if (!img)
+      return;
+    std::vector<std::string> messages;
+    std::size_t callback_context = 0;
+    vein::InjectionParam param{};
+    param.user_data = 0xFEEDFACEu;
+    param.log_context = &callback_context;
+    param.log = [&](vein::LogLevel level, std::string_view text, void* ctx) {
+      messages.emplace_back(text);
+      if (ctx == &callback_context)
+        ++callback_context;
+      (void)level;
+    };
+    auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
+                            vein::ExecutionType::NtCreateThreadEx, param);
+    check(res.success(), "ManualMap with InjectionParam succeeds");
+    if (res)
+    {
+      const std::uintptr_t base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
+      const std::uint32_t rva = resolve_export_rva(img.value(), "dllmain_reserved_value");
+      if (rva != 0)
+      {
+        const auto fn = reinterpret_cast<std::uintptr_t(__stdcall*)()>(base + rva);
+        const std::uintptr_t got_reserved = fn();
+        if (got_reserved != 0xFEEDFACEu)
+          std::printf("    dllmain_reserved_value=0x%llX\n",
+                      static_cast<unsigned long long>(got_reserved));
+        check(got_reserved == 0xFEEDFACEu, "DllMain lpReserved == user_data (0xFEEDFACE)");
+      }
+      check(!messages.empty(), "user log callback received messages");
+      check(callback_context > 0, "log callback received the caller log_context");
+      bool saw_complete = false;
+      for (const auto& m : messages)
+        if (m.find("ManualMap complete") != std::string::npos)
+          saw_complete = true;
+      check(saw_complete, "log contains ManualMap completion message");
+
+      // Parameter-less user macros: VEIN_LOG / VEIN_LOG_ERROR format with
+      // std::format and reach the global sink when no inject() scope is active.
+      std::vector<std::string> global_messages;
+      vein::set_global_log_sink(
+          [&](vein::LogLevel level, std::string_view text, void*) {
+            global_messages.push_back(std::format("{}:{}", static_cast<int>(level), text));
+          });
+      VEIN_LOG("Log {}", 1);
+      VEIN_LOG_ERROR("This Error {}", 42);
+      vein::set_global_log_sink(nullptr);
+      check(global_messages.size() == 2, "VEIN_LOG/VEIN_LOG_ERROR reach the global sink");
+      check(!global_messages.empty() && global_messages[0] == "2:Log 1",
+            "VEIN_LOG formats Info message with std::format");
+      check(global_messages.size() > 1 && global_messages[1] == "4:This Error 42",
+            "VEIN_LOG_ERROR formats Error message with std::format");
+      (void)vein::release_image(self, res.value());
+    }
+    else
+      std::printf("    error: %s (code %u)\n", res.error().message.c_str(),
+                  static_cast<unsigned>(res.error().code));
+  }
+
+  // 2) MapFromMemory forces the private allocate+copy path.
+  {
+    auto img = vein::Image::load_file(path);
+    check(img.success(), "params fixture image reloads");
+    if (!img)
+      return;
+    vein::InjectionParam param{};
+    param.options = vein::kDefaultManualMapOptions |
+                    vein::make_options(vein::ManualMapOptions::MapFromMemory);
+    auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
+                            vein::ExecutionType::NtCreateThreadEx, param);
+    check(res.success(), "ManualMap(MapFromMemory) succeeds");
+    if (res)
+    {
+      check(res.value().remote_alloc_kind == vein::RemoteAllocKind::PrivateAllocation,
+            "MapFromMemory uses PrivateAllocation");
+      (void)vein::release_image(self, res.value());
+    }
+  }
+
+  // 3) CleanDataDir off keeps the import directory in the mapped header.
+  {
+    auto img = vein::Image::load_file(path);
+    check(img.success(), "params fixture image reloads");
+    if (!img)
+      return;
+    vein::InjectionParam param{};
+    param.options = vein::unset_option(vein::kDefaultManualMapOptions,
+                                       vein::ManualMapOptions::CleanDataDir);
+    auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
+                            vein::ExecutionType::NtCreateThreadEx, param);
+    check(res.success(), "ManualMap(no CleanDataDir) succeeds");
+    if (res)
+    {
+      const std::uintptr_t base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
+      // release_image refuses loader-owned results; only inspect the header.
+      const auto [imp_rva, imp_size] = mapped_directory_entry(base, 1);
+      check(imp_rva != 0 && imp_size != 0, "import directory preserved without CleanDataDir");
+      (void)vein::release_image(self, res.value());
+    }
+  }
+
+  // 4) NoRunDllMain maps the image without running DllMain.
+  {
+    auto img = vein::Image::load_file(path);
+    check(img.success(), "params fixture image reloads");
+    if (!img)
+      return;
+    vein::InjectionParam param{};
+    param.options = vein::unset_option(
+        vein::set_option(vein::kDefaultManualMapOptions, vein::ManualMapOptions::NoRunDllMain),
+        vein::ManualMapOptions::CleanDataDir);
+    auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
+                            vein::ExecutionType::NtCreateThreadEx, param);
+    check(res.success(), "ManualMap(NoRunDllMain) succeeds");
+    if (res)
+    {
+      const std::uintptr_t base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
+      const std::uint32_t tag_rva = resolve_export_rva(img.value(), "dllmain_tag_value");
+      if (tag_rva != 0)
+      {
+        const auto fn = reinterpret_cast<std::uint32_t(__stdcall*)()>(base + tag_rva);
+        check(fn() == 0, "DllMain did not run (tag == 0)");
+      }
+      (void)vein::release_image(self, res.value());
+    }
+  }
+
+  // 5) Unsupported option bits fail explicitly.
+  {
+    auto img = vein::Image::load_file(path);
+    if (!img)
+      return;
+    vein::InjectionParam param{};
+    param.options = vein::make_options(vein::CloakOptions::EraseHeader);
+    auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
+                            vein::ExecutionType::NtCreateThreadEx, param);
+    check(!res.success() && res.error().code == vein::ErrorCode::Unsupported,
+          "cloaking option rejected with Unsupported");
+  }
+
+  // 6) image_shift requires ShiftModuleBase.
+  {
+    auto img = vein::Image::load_file(path);
+    if (!img)
+      return;
+    vein::InjectionParam param{};
+    param.image_shift = 0x10000u;
+    param.options = vein::unset_option(vein::kDefaultManualMapOptions,
+                                       vein::ManualMapOptions::ShiftModuleBase);
+    auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
+                            vein::ExecutionType::NtCreateThreadEx, param);
+    check(!res.success() && res.error().code == vein::ErrorCode::InvalidArgument,
+          "image_shift without ShiftModuleBase rejected");
+  }
+}
+
 void test_facade_option_validation(vein::Process& self)
 {
   std::printf("[facade] option validation\n");
@@ -1008,6 +1180,8 @@ int main(int argc, char** argv)
   }
   if (only == "facade" || only.empty())
     test_facade_option_validation(self.value());
+  if (only == "params" || only.empty())
+    test_injection_param(self.value());
   if (only == "seh" || only.empty())
     test_manual_map_seh(self.value());
   if (only == "crossseh" || only.empty())

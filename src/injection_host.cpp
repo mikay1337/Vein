@@ -851,6 +851,7 @@ auto inject_load_library(Process& process, const Image& image, remote::Execution
   RemoteMemory mem(process);
   const std::wstring path = image.source_path().wstring();
   const std::size_t path_bytes = (path.size() + 1) * sizeof(wchar_t);
+  VEIN_LOG_DEBUG("LoadLibraryX: writing {} bytes of wide path", path_bytes);
 
   auto alloc = mem.requires_low_addresses() ? mem.allocate_low(path_bytes, PAGE_READWRITE)
                                             : mem.allocate(0, path_bytes, PAGE_READWRITE);
@@ -895,6 +896,8 @@ auto inject_load_library(Process& process, const Image& image, remote::Execution
     // (same discipline as the stub region in remote/engine.cpp).
     if (outcome.error().code == ErrorCode::Timeout)
       guard.armed = false;
+    VEIN_LOG_ERROR("LoadLibraryX failed: {} ({})", outcome.error().message,
+                   static_cast<unsigned>(outcome.error().code));
     return Result<InjectionResult>::err(outcome.error());
   }
 
@@ -908,6 +911,8 @@ auto inject_load_library(Process& process, const Image& image, remote::Execution
   result.remote_alloc_size = path_bytes;
   guard.armed = false;  // path buffer freed below explicitly (keep base for reporting? freed now)
   (void)mem.free(remote_path);
+  VEIN_LOG("LoadLibraryX complete: module={} win32_error={}",
+           result.image_base_or_module, result.win32_error);
   return Result<InjectionResult>::ok(result);
 }
 
@@ -971,6 +976,8 @@ auto inject_loader(Process& process, const Image& image, LoaderKind kind, remote
   }
 
   const bool is_ldr = kind == LoaderKind::LdrLoadDll;
+  VEIN_LOG_DEBUG("loader inject: kind={} path_bytes={} load_flags=0x{:X}", is_ldr ? "LdrLoadDll" : "LoadLibraryExW",
+                 path_bytes, options.load_flags);
   // For LdrLoadDll the request's dwFlags field carries the wide length
   // (WCHAR count, excl. NUL); for LoadLibraryExW it carries load_flags.
   const std::uint32_t req_flags =
@@ -1032,6 +1039,8 @@ auto inject_loader(Process& process, const Image& image, LoaderKind kind, remote
       path_guard.armed = false;
       slots_guard.armed = false;
     }
+    VEIN_LOG_ERROR("loader inject failed: {} (code {})", outcome.error().message,
+                   static_cast<unsigned>(outcome.error().code));
     return Result<InjectionResult>::err(outcome.error());
   }
 
@@ -1052,12 +1061,14 @@ auto inject_loader(Process& process, const Image& image, LoaderKind kind, remote
       e.code = ErrorCode::RemoteError;
       e.message = "LoadLibraryExW returned NULL";
       e.win32_error = outcome.value().win32_error;
+      VEIN_LOG_ERROR("LoadLibraryExW returned NULL (win32_error={})", e.win32_error);
       return Result<InjectionResult>::err(e);
     }
     path_guard.armed = false;
     (void)mem.free(remote_path);
     slots_guard.armed = false;
     (void)mem.free(slots_base);
+    VEIN_LOG("LoadLibraryExW complete: module={}", result.image_base_or_module);
     return Result<InjectionResult>::ok(result);
   }
 
@@ -1074,6 +1085,7 @@ auto inject_loader(Process& process, const Image& image, LoaderKind kind, remote
     e.message = "LdrLoadDll failed";
     e.nt_status = nt_status;
     e.win32_error = outcome.value().win32_error;
+    VEIN_LOG_ERROR("LdrLoadDll failed: nt_status=0x{:08X}", static_cast<std::uint32_t>(nt_status));
     return Result<InjectionResult>::err(e);
   }
   result.image_base_or_module = base;
@@ -1082,6 +1094,7 @@ auto inject_loader(Process& process, const Image& image, LoaderKind kind, remote
   (void)mem.free(remote_path);
   slots_guard.armed = false;
   (void)mem.free(slots_base);
+  VEIN_LOG("LdrLoadDll complete: module={}", base);
   return Result<InjectionResult>::ok(result);
 }
 
@@ -1099,6 +1112,9 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   if (!image.is_dll())
     return Result<InjectionResult>::err(ErrorCode::InvalidImage, "image is not a DLL");
 
+  const OptionBits option_bits = resolved_option_bits(options);
+  const auto opted = [&](ManualMapOptions option) { return has_option(option_bits, option); };
+
   RemoteMemory mem(process);
   const std::uint64_t size_of_image = image.size_of_image();
   if (size_of_image == 0)
@@ -1106,7 +1122,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   if (size_of_image > (64ull << 20))
     return Result<InjectionResult>::err(ErrorCode::InvalidImage, "SizeOfImage too large");
 
-  const std::uint64_t shift = rounded_image_shift(options.image_shift);
+  const std::uint64_t shift = opted(ManualMapOptions::ShiftModuleBase) ? rounded_image_shift(options.image_shift) : 0;
   if (shift > std::numeric_limits<std::uint64_t>::max() - size_of_image)
     return Result<InjectionResult>::err(ErrorCode::InvalidArgument, "image_shift + SizeOfImage overflows");
   // Page-rounded image span: the embedded loader metadata tail is placed after
@@ -1118,12 +1134,21 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   const auto delay = image.directory(13);
   const auto exception = image.directory(3);
   const auto tls_dir = image.directory(9);
+  // M10 option toggles: disabled stages are expressed by zeroing the request
+  // fields the in-target stub branches on, plus host-side gating below.
+  const bool resolve_imports = !opted(ManualMapOptions::NoResolveImport);
+  const bool resolve_delay = !opted(ManualMapOptions::NoResolveDelayImport);
+  const bool enable_exceptions = !opted(ManualMapOptions::NoEnableExceptions);
+  const bool execute_tls = !opted(ManualMapOptions::NoExcuteTls);
+  const bool run_dllmain = !opted(ManualMapOptions::NoRunDllMain);
+  const bool set_page_protections = !opted(ManualMapOptions::NoSetPageProtections);
+  const bool clean_dirs = opted(ManualMapOptions::CleanDataDir);
 
   // M9.6 loader-owned TLS: probe the target ntdll exact-build gate up front
   // (it does not depend on the image allocation) so a PrivateAllocation can
   // reserve the fabricated loader metadata inside its own region.
   LoaderTlsProbe tls_probe{};
-  if (tls_dir.valid())
+  if (execute_tls && tls_dir.valid())
     tls_probe = probe_loader_tls(process, mem);
   LoaderAuxLayout loader_layout{};
   const bool want_loader_aux = tls_probe.handle_tls != 0;
@@ -1159,7 +1184,9 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
 
   // Section mapping default for file-backed images with no shift: map a
   // SEC_IMAGE view into the target. Any failure falls back to allocate+copy.
-  if (shift == 0)
+  // `ManualMapOptions::MapFromMemory` forces the allocate+copy path instead.
+  const bool allow_section_view = !opted(ManualMapOptions::MapFromMemory);
+  if (shift == 0 && allow_section_view)
   {
     std::uintptr_t view_base = 0;
     if (try_section_view(image, process, mem, static_cast<std::size_t>(size_of_image), view_base))
@@ -1194,6 +1221,12 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     alloc_base = alloc.value();
     alloc_kind = RemoteAllocKind::PrivateAllocation;
     image_base = alloc_base + static_cast<std::uintptr_t>(shift);
+    VEIN_LOG_DEBUG("ManualMap: private image region allocated (base=0x{:X}, size=0x{:X})", alloc_base,
+                   alloc_size);
+  }
+  else
+  {
+    VEIN_LOG_DEBUG("ManualMap: SEC_IMAGE section view mapped (base=0x{:X})", alloc_base);
   }
 
   // SectionView keeps its metadata in a separate allocation; the private path
@@ -1250,6 +1283,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     Error e = error;
     if (e.stage == MapStage::None)
       e.stage = stage;
+    VEIN_LOG_ERROR("ManualMap failed at stage {}: {}", map_stage_name(e.stage), e.message);
     return Result<InjectionResult>::err(e);
   };
 
@@ -1349,8 +1383,9 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   }
 
   // Entry sanity: when an entry RVA is present, the mapped byte there must
-  // be readable host-side before any target thread runs it implicitly.
-  if (image.entry_point_rva() != 0)
+  // be readable host-side before any target thread runs it implicitly. Skipped
+  // when ManualMapOptions::NoRunDllMain disables the DllMain stage.
+  if (run_dllmain && image.entry_point_rva() != 0)
   {
     std::uint8_t probe{};
     const std::uintptr_t probe_addr = image_base + image.entry_point_rva();
@@ -1387,18 +1422,19 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
           req.image_size = size_of_image;
           req.reloc_rva = 0;
           req.reloc_size = 0;
-          req.import_rva = imports.valid() ? imports.rva : 0;
-          req.import_size = imports.valid() ? imports.size : 0;
-          req.delay_rva = delay.valid() ? delay.rva : 0;
-          req.delay_size = delay.valid() ? delay.size : 0;
-          req.exception_rva = exception.valid() ? exception.rva : 0;
-          req.exception_size = exception.valid() ? exception.size : 0;
-          req.tls_rva = tls_dir.valid() ? tls_dir.rva : 0;
-          req.tls_size = tls_dir.valid() ? tls_dir.size : 0;
+          req.import_rva = resolve_imports && imports.valid() ? imports.rva : 0;
+          req.import_size = resolve_imports && imports.valid() ? imports.size : 0;
+          req.delay_rva = resolve_delay && delay.valid() ? delay.rva : 0;
+          req.delay_size = resolve_delay && delay.valid() ? delay.size : 0;
+          req.exception_rva = enable_exceptions && exception.valid() ? exception.rva : 0;
+          req.exception_size = enable_exceptions && exception.valid() ? exception.size : 0;
+          req.tls_rva = execute_tls && tls_dir.valid() ? tls_dir.rva : 0;
+          req.tls_size = execute_tls && tls_dir.valid() ? tls_dir.size : 0;
           req.cookie_va = static_cast<ReqPtr>(cookie_va);
-          req.entry_rva_or_abs = static_cast<ReqPtr>(image.entry_point_rva());
+          req.entry_rva_or_abs = static_cast<ReqPtr>(run_dllmain ? image.entry_point_rva() : 0);
 
-          req.reserved = static_cast<ReqPtr>(options.dllmain_reserved);
+          req.reserved = static_cast<ReqPtr>(resolved_user_data(options));
+          req.option_bits = option_bits;
           req.context_ptr = static_cast<ReqPtr>(info.context_address);
           req.dllmain_result = static_cast<ReqPtr>(result_slot);
           req.status_slot = static_cast<ReqPtr>(nt_status_addr);
@@ -1521,6 +1557,11 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   // characteristics section), so this runs last, before returning with the
   // image resident. First make the whole image range PAGE_READONLY so gaps
   // and headers are never left RWX, then apply per-section protections.
+  // ManualMapOptions::NoSetPageProtections skips this pass entirely (the
+  // staging RWX is left as-is; caller opted out of the no-RWX guarantee).
+  if (!set_page_protections)
+    VEIN_LOG_WARN("ManualMap: NoSetPageProtections set; staging protections left unchanged (RWX)");
+  else
   {
     const std::uint32_t page = 0x1000;
     if (auto pr = mem.protect(image_base, static_cast<std::size_t>(size_of_image), PAGE_READONLY); !pr)
@@ -1576,30 +1617,40 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   // the image is protected and loader work is done. DllMain already ran, so
   // on failure we do NOT tear the image down (the target may hold pointers
   // into it); report the Cleanup error explicitly and leave it resident.
-  if (auto cl = clean_data_directories(image, mem, image_base); !cl)
+  // ManualMapOptions::CleanDataDir gates this pass.
+  if (clean_dirs)
   {
-    Error e = cl.error();
-    if (e.stage == MapStage::None)
-      e.stage = MapStage::Cleanup;
-    return Result<InjectionResult>::err(e);
+    if (auto cl = clean_data_directories(image, mem, image_base); !cl)
+    {
+      Error e = cl.error();
+      if (e.stage == MapStage::None)
+        e.stage = MapStage::Cleanup;
+      return Result<InjectionResult>::err(e);
+    }
   }
 
-  InjectionResult result{};
-  result.image_base_or_module = outcome.value().result;
-  result.win32_error = outcome.value().win32_error;
-  result.stage = to_map_stage(outcome.value().stage);
-  result.timed_out = outcome.value().timed_out;
-  result.remote_alloc_base = alloc_base;
-  result.remote_alloc_size = static_cast<std::size_t>(total_size);
-  result.remote_alloc_kind = alloc_kind;
-  result.loader_tls_owned = loader_tls_owned;
-  if (loader_tls_owned)
+  // User-defined log: emit the terminal outcome (success / timeout / failure)
+  // at the level the caller asked for, then return.
   {
-    result.remote_loader_aux_base = loader_aux_base;
-    result.remote_loader_aux_size = static_cast<std::size_t>(loader_aux_size);
+    InjectionResult result{};
+    result.image_base_or_module = outcome.value().result;
+    result.win32_error = outcome.value().win32_error;
+    result.stage = to_map_stage(outcome.value().stage);
+    result.timed_out = outcome.value().timed_out;
+    result.remote_alloc_base = alloc_base;
+    result.remote_alloc_size = static_cast<std::size_t>(total_size);
+    result.remote_alloc_kind = alloc_kind;
+    result.loader_tls_owned = loader_tls_owned;
+    if (loader_tls_owned)
+    {
+      result.remote_loader_aux_base = loader_aux_base;
+      result.remote_loader_aux_size = static_cast<std::size_t>(loader_aux_size);
+    }
+    result.module_result = static_cast<std::int64_t>(dllmain_result_value);
+    VEIN_LOG("ManualMap complete: stage={} loader_tls_owned={} base=0x{:X}",
+             map_stage_name(result.stage), loader_tls_owned ? 1 : 0, result.image_base_or_module);
+    return Result<InjectionResult>::ok(result);
   }
-  result.module_result = static_cast<std::int64_t>(dllmain_result_value);
-  return Result<InjectionResult>::ok(result);
 }
 
 }  // namespace detail

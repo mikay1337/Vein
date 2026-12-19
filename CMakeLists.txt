@@ -14,6 +14,7 @@ set(BUILD_SHARED_LIBS OFF)
 
 option(VEIN_BUILD_TESTS "Build Vein tests" ON)
 option(VEIN_USE_SYSTEM_ASMJIT "Use system asmjit instead of FetchContent" OFF)
+option(VEIN_ENABLE_LOG "Compile in the VEIN_LOG* user log macros (std::format)" ON)
 
 # asmjit: repo has no releases/tags; pin to a known-good master commit below.
 if(NOT VEIN_USE_SYSTEM_ASMJIT)
@@ -55,6 +56,15 @@ target_include_directories(
 )
 
 target_link_libraries(vein PUBLIC asmjit::asmjit)
+
+# VEIN_ENABLE_LOG is PUBLIC because its value changes the meaning of the
+# VEIN_LOG* macros in include/vein/core/options.hpp: the library and every
+# consumer (tests, downstream apps) must agree.
+if(VEIN_ENABLE_LOG)
+  target_compile_definitions(vein PUBLIC VEIN_ENABLE_LOG=1)
+else()
+  target_compile_definitions(vein PUBLIC VEIN_ENABLE_LOG=0)
+endif()
 
 if(MSVC)
   target_compile_options(vein PRIVATE /W4 /permissive- /EHsc)

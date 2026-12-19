@@ -26,7 +26,9 @@ ctest --test-dir out/x86 -C Release   # 6/6
 ```
 
 Options: `-DVEIN_BUILD_TESTS=ON` (default), `-DVEIN_USE_SYSTEM_ASMJIT=ON`
-to use a system asmjit instead of the pinned FetchContent copy.
+to use a system asmjit instead of the pinned FetchContent copy, and
+`-DVEIN_ENABLE_LOG=ON` (default) to compile in the `VEIN_LOG*` macros
+(`-DVEIN_ENABLE_LOG=OFF` compiles them out as no-ops).
 
 Linking from CMake:
 
@@ -57,11 +59,17 @@ int main(int argc, char** argv)
     return 1;
   }
 
-  vein::Options options{};
-  options.timeout = std::chrono::milliseconds{5000};
+  vein::InjectionParam param{};
+  param.timeout = std::chrono::milliseconds{5000};
+  param.user_data = reinterpret_cast<std::uintptr_t>(&some_caller_state);  // DllMain lpReserved
+  param.log = [](vein::LogLevel level, std::string_view msg, void* ctx) {
+    (void)ctx;
+    std::printf("[vein %u] %.*s\n", static_cast<unsigned>(level),
+                static_cast<int>(msg.size()), msg.data());
+  };
 
   auto result = vein::inject(pid, image.value(), vein::InjectionType::ManualMap,
-                             vein::ExecutionType::NtCreateThreadEx, options);
+                             vein::ExecutionType::NtCreateThreadEx, param);
   if (!result)
   {
     const auto& e = result.error();
@@ -91,15 +99,15 @@ operation returns `Result<T>` with an `Error` on failure.
 ```cpp
 Result<InjectionResult> inject(std::uint32_t pid, const Image& image,
                                InjectionType method, ExecutionType executor,
-                               const Options& options = {});
+                               const InjectionParam& options = {});
 
 Result<InjectionResult> inject(Process& process, const Image& image,
                                InjectionType method, ExecutionType executor,
-                               const Options& options = {});
+                               const InjectionParam& options = {});
 ```
 
 Validates image/target architecture match, the DLL is a DLL, and options
-(see `Options`); then dispatches by `InjectionType`. The PID
+(see `InjectionParam`); then dispatches by `InjectionType`. The PID
 overload opens the process with the minimal rights needed
 (create thread, query, VM operation/read/write, suspend/resume) and closes
 it when the call returns; use the `Process&` overload to reuse an open
@@ -136,15 +144,49 @@ require a file-backed image (`Image::load_file`) — the target loads by path.
 per-build scan gated on the target ntdll TimeDateStamp is not implemented;
 no address is ever guessed.
 
-### `Options`
+### `InjectionParam` (`using Options = InjectionParam`)
+
+`include/vein/core/options.hpp`. The old legacy `Injector` options model
+(bitmask enums + `make_options`/`set_option`/`unset_option`/`has_option`)
+is reused for the option bits; `Options` stays as an alias so existing code
+compiles unchanged.
 
 ```cpp
-struct Options
-{
-  std::chrono::milliseconds timeout{5000};  // wait for the remote stub
-  std::uintptr_t dllmain_reserved{0};       // lpReserved for DllMain
-  std::uint32_t flags{0};                   // reserved; none defined yet
-  std::uint32_t load_flags{0};              // LoadLibraryExW dwFlags (M7)
+using OptionsType = std::uint32_t;
+
+enum class CloakOptions : std::uint8_t {
+  EraseHeader = 0, FakeHeader, UnlinkFromPeb, ThreadCreatedCloaked,
+  ScrambleDllName, LoadDllCopy, HijackHandle,
+};
+enum class ThreadCreationOptions : std::uint8_t {
+  FakeStartAddress = 8, HideFromDebugger, SkipThreadAttach, FakeTebClientId,
+};
+enum class ManualMapOptions : std::uint8_t {
+  MapFromMemory = 12, ShiftModuleBase, NoResolveImport, NoResolveDelayImport,
+  NoExcuteTls, NoEnableExceptions, NoSetPageProtections, NoRunDllMain,
+  RunUnderLdrLock, CleanDataDir, LinkModule,
+};
+
+template <class... Args> constexpr OptionsType set_option(OptionsType, Args&&...);
+template <class... Args> constexpr OptionsType unset_option(OptionsType, Args&&...);
+template <class... Args> constexpr OptionsType make_options(Args&&...);
+constexpr bool has_option(OptionsType, auto option);
+
+enum class LogLevel : std::uint8_t { Trace = 0, Debug, Info, Warn, Error };
+using LogFn = std::function<void(LogLevel, std::string_view, void*)>;
+
+struct InjectionParam {
+  std::chrono::milliseconds timeout{5000};
+  std::uintptr_t user_data{0};   // lpReserved for DllMain(DLL_PROCESS_ATTACH)
+  OptionsType options{0};        // 0 == kDefaultManualMapOptions
+  std::uint32_t load_flags{0};   // LoadLibraryExW dwFlags
+  std::uint32_t image_shift{0};  // ManualMap base shift (64 KiB rounded, max 16 MiB)
+  LogFn log{};                   // user-defined host log callback
+  void* log_context{nullptr};    // opaque pointer passed as 3rd callback arg
+
+  // legacy compatibility fields (pre-InjectionParam):
+  std::uintptr_t dllmain_reserved{0};  // old name of user_data
+  std::uint32_t flags{0};              // old name of options
 };
 ```
 
@@ -154,14 +196,68 @@ struct Options
   region is intentionally left allocated (the executing thread may still
   reference it); `InjectionResult::timed_out` is set when a result is
   returned despite the timeout.
-- `dllmain_reserved` — `lpReserved` passed to `DllMain(DLL_PROCESS_ATTACH)`
-  during ManualMap.
-- `flags` — extension slot. No bits are defined yet; any non-zero value
-  is rejected with `ErrorCode::Unsupported` so unknown options fail loudly
-  instead of being silently ignored.
+- `user_data` — user-defined value passed as `lpReserved` to
+  `DllMain(HINSTANCE, DLL_PROCESS_ATTACH, reserved)` during ManualMap
+  (x64 and x86). TLS callbacks keep `Reserved == nullptr` (loader
+  behaviour). `dllmain_reserved` is the old field name; if non-zero it
+  wins, so legacy code keeps working.
+- `options` — bitmask composed with `make_options(...)`. `0` means
+  `kDefaultManualMapOptions` (`ShiftModuleBase | RunUnderLdrLock |
+  CleanDataDir`, the M9 pipeline behaviour). Setting any bit replaces the
+  defaults, so start from `kDefaultManualMapOptions` and
+  `set_option`/`unset_option` to change one bit. Wired ManualMap bits:
+
+  | Bit | Effect |
+  |---|---|
+  | `MapFromMemory` | Skip the `SEC_IMAGE` section view; always use private allocate+copy |
+  | `ShiftModuleBase` | Honour `image_shift` (default on) |
+  | `NoResolveImport` | Skip the normal import directory (request `import_rva = 0`) |
+  | `NoResolveDelayImport` | Skip the delay-import directory |
+  | `NoExcuteTls` | Skip TLS stage (manual and loader-owned) |
+  | `NoEnableExceptions` | x64: skip `RtlAddFunctionTable` |
+  | `NoSetPageProtections` | Skip the final per-section protection pass (staging stays RWX) |
+  | `NoRunDllMain` | Skip `DllMain(DLL_PROCESS_ATTACH)` |
+  | `RunUnderLdrLock` | Hold `LdrLockLoaderLock` across Imports/TLS/DllMain (default on) |
+  | `CleanDataDir` | Scrub selected data directories after DllMain (default on) |
+
+  Bits not wired yet (`CloakOptions::*`, `ThreadCreationOptions::*`,
+  `ManualMapOptions::LinkModule`) and unknown bits are rejected with
+  `ErrorCode::Unsupported` instead of being silently ignored.
+- `log` / `log_context` — optional user-defined host-side callback
+  `void(LogLevel, std::string_view, void*)`; `log_context` is passed as the
+  3rd argument. It runs on the calling host thread during `inject()`
+  (validation, allocation, failure, completion); it is never called from the
+  target. Empty `LogFn` costs nothing.
 - `load_flags` — `dwFlags` for `InjectionType::LoadLibraryExW`
   (`LoadLibraryFlag` bitmask); ignored by other methods. Unknown bits are
   rejected with `ErrorCode::InvalidArgument`.
+- `image_shift` — ManualMap: map at `alloc_base + image_shift` (bytes,
+  rounded up to 64 KiB, max 16 MiB after rounding). Requires
+  `ShiftModuleBase`; otherwise rejected with `ErrorCode::InvalidArgument`.
+
+### User-defined log macros (`std::format`)
+
+`include/vein/core/options.hpp` provides parameter-less macros:
+`VEIN_LOG(...)` (Info), plus `VEIN_LOG_TRACE`, `VEIN_LOG_DEBUG`,
+`VEIN_LOG_INFO`, `VEIN_LOG_WARN`, `VEIN_LOG_ERROR`:
+
+```cpp
+VEIN_LOG("Log {}", 1);
+VEIN_LOG_ERROR("This Error {}", err_id);
+```
+
+- Inside `inject()` the macro resolves the `ScopedLogSink` installed from
+  `InjectionParam::log` / `log_context` on the calling thread, so host
+  pipeline code (validation, allocation, failure, completion) logs without
+  threading a param around.
+- Outside `inject()` (or in your own code) the macro uses the global sink
+  installed with `vein::set_global_log_sink(fn, ctx)`.
+- No sink active => no-op: `std::format` is never evaluated.
+- `std::format` runs only when `VEIN_ENABLE_LOG` is compiled in (CMake
+  option, default `ON`); with `-DVEIN_ENABLE_LOG=OFF` the macros expand to
+  `do {} while (0)` and the arguments are not evaluated.
+- Messages are delivered as `string_view` valid only for the duration of
+  the callback; copy if you need to retain them.
 
 ### `InjectionResult`
 

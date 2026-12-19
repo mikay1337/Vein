@@ -81,7 +81,7 @@ Analisis kode legacy menghasilkan temuan berikut yang menjadi dasar kebutuhan Ve
 | M-5 | TLS hook bergantung signature scan ntdll **host** dan struct `TLS_ENTRY` campur `IMAGE_TLS_DIRECTORY` 32-bit | `LdrpHandleTlsDataModule`, `LdrpTlsListModule` |
 | M-6 | Parser/iterasi PE tanpa validasi batas; `DllFile` hanya mengecek byte `MZ` | `DllFile`, pemakaian `Pe::Pe64File` |
 | M-7 | Namespace campur (`insomnia::` vs `Insomnia::`), header yatim (`shellcode_builder.hpp`, `context.hpp`), sumber mati penuh komentar | banyak file |
-| M-8 | Opsi (`CloackOptions`, `ManualMapOptions`, `ThreadCreationOptions`) tidak terhubung ke pipeline | `options.hpp` |
+| M-8 | Opsi (`CloackOptions`, `ManualMapOptions`, `ThreadCreationOptions`) tidak terhubung ke pipeline | `options.hpp` — **direvisi**: bitmask opsi legacy dipetakan ke `InjectionParam::options`; bit `ManualMapOptions` yang didukung terhubung ke pipeline, sisanya ditolak `Unsupported` |
 
 ---
 
@@ -251,10 +251,29 @@ namespace vein {
 enum class InjectionType { LoadLibraryX, ManualMap };
 enum class ExecutionType { NtCreateThreadEx, ThreadHijack };
 
-struct Options {
-  std::chrono::milliseconds timeout{5000};
-  // slot opsi extensible (cloaking dsb. di luar v1)
+using OptionsType = std::uint32_t;
+enum class CloakOptions : std::uint8_t { /* ... */ };
+enum class ThreadCreationOptions : std::uint8_t { /* ... */ };
+enum class ManualMapOptions : std::uint8_t {
+  MapFromMemory = 12, ShiftModuleBase, NoResolveImport, NoResolveDelayImport,
+  NoExcuteTls, NoEnableExceptions, NoSetPageProtections, NoRunDllMain,
+  RunUnderLdrLock, CleanDataDir, LinkModule,
 };
+// set_option / unset_option / make_options / has_option (constexpr)
+enum class LogLevel : std::uint8_t { Trace = 0, Debug, Info, Warn, Error };
+using LogFn = std::function<void(LogLevel, std::string_view, void*)>;
+
+struct InjectionParam {
+  std::chrono::milliseconds timeout{5000};
+  std::uintptr_t user_data{0};   // lpReserved DllMain(DLL_PROCESS_ATTACH)
+  OptionsType options{0};        // 0 == kDefaultManualMapOptions
+  std::uint32_t load_flags{0};   // LoadLibraryExW dwFlags
+  std::uint32_t image_shift{0};  // ManualMap base shift
+  LogFn log{};                   // callback log user-defined (host-side)
+  void* log_context{nullptr};
+  // kompatibilitas: dllmain_reserved, flags
+};
+using Options = InjectionParam;
 
 // Nilai tambahan FR-12/FR-13 (post-v1, belum terimplementasi):
 //   InjectionType: LoadLibraryExW, LdrLoadDll, LdrpLoadDll,
@@ -265,13 +284,13 @@ Result<InjectionResult> inject(std::uint32_t pid,
                                const Image& image,
                                InjectionType method,
                                ExecutionType executor,
-                               const Options& options = {});
+                               const InjectionParam& options = {});
 
 Result<InjectionResult> inject(Process& process,
                                const Image& image,
                                InjectionType method,
                                ExecutionType executor,
-                               const Options& options = {});
+                               const InjectionParam& options = {});
 
 } // namespace vein
 ```
@@ -388,7 +407,7 @@ adalah `Unsupported`/`UnsupportedCrossBitness`, bukan asumsi didukung.
 
 - Kode error terstruktur (`ErrorCode`) + tahap ManualMap (`MapStage`).
 - Nama simbol modul tersedia untuk debugging codegen.
-- Opsional logging hook (callback) di build debug.
+- Logging user-defined (callback host-side `InjectionParam::log(LogLevel, string_view, void*)`) dengan makro tanpa parameter `VEIN_LOG("Log {}", 1)` / `VEIN_LOG_ERROR("This Error {}", err_id)` berbasis `std::format`; di dalam `inject()` makro memakai `ScopedLogSink` thread-local dari `InjectionParam::log`, di luar itu memakai sink global `set_global_log_sink`. Dikompilasi lewat opsi CMake `VEIN_ENABLE_LOG` (default `ON`, `OFF` membuat makro no-op tanpa evaluasi argumen). Pesan log mencakup validasi, alokasi, kegagalan, dan hasil akhir; callback tidak pernah dipanggil dari dalam target.
 
 ---
 
