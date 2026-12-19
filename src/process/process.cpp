@@ -16,7 +16,7 @@ auto process_arch(HANDLE handle) -> Arch
     return Arch::Unknown;
 
   if (auto* fn = reinterpret_cast<IsWow64Process2Fn>(
-          reinterpret_cast<void*>(::GetProcAddress(::GetModuleHandleW(L"kernel32.dll"), "IsWow64Process2"))))
+          ::GetProcAddress(::GetModuleHandleW(L"kernel32.dll"), "IsWow64Process2")))
   {
     USHORT process_machine = 0;
     USHORT native_machine = 0;

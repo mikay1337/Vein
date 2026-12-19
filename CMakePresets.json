@@ -1,0 +1,183 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 25,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Visual Studio 18 2026",
+      "cacheVariables": {
+        "VEIN_BUILD_TESTS": "ON",
+        "VEIN_USE_SYSTEM_ASMJIT": "OFF",
+        "VEIN_ENABLE_LOG": "ON"
+      }
+    },
+    {
+      "name": "x64",
+      "displayName": "Windows x64 (Visual Studio 18 2026)",
+      "description": "Native x64 build in out/x64 (Release/Debug multi-config).",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/out/x64",
+      "architecture": {
+        "value": "x64",
+        "strategy": "set"
+      }
+    },
+    {
+      "name": "x86",
+      "displayName": "Windows x86 (Visual Studio 18 2026)",
+      "description": "32-bit build in out/x86 (WOW64/cross-bitness path).",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/out/x86",
+      "architecture": {
+        "value": "Win32",
+        "strategy": "set"
+      }
+    },
+    {
+      "name": "clangd",
+      "displayName": "clangd compile database x64 (Ninja + clang-cl)",
+      "description": "Ninja x64 configure with CMAKE_EXPORT_COMPILE_COMMANDS=ON in out/clangd. Run from a Visual Studio Developer shell (vcvars64) so clang-cl and the Windows SDK environment are visible.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/out/clangd",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_COMPILER": "clang-cl",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "VEIN_BUILD_TESTS": "ON",
+        "VEIN_USE_SYSTEM_ASMJIT": "OFF",
+        "VEIN_ENABLE_LOG": "ON"
+      }
+    },
+    {
+      "name": "clangd-x86",
+      "displayName": "clangd compile database x86 (Ninja + clang-cl)",
+      "description": "Ninja x86 configure with CMAKE_EXPORT_COMPILE_COMMANDS=ON in out/clangd-x86. Requires an x86 (vcvars32) developer environment.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/out/clangd-x86",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_COMPILER": "clang-cl",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "CMAKE_CXX_FLAGS": "/arch:IA32",
+        "VEIN_BUILD_TESTS": "ON",
+        "VEIN_USE_SYSTEM_ASMJIT": "OFF",
+        "VEIN_ENABLE_LOG": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "x64-release",
+      "displayName": "Build x64 Release",
+      "configurePreset": "x64",
+      "configuration": "Release"
+    },
+    {
+      "name": "x64-debug",
+      "displayName": "Build x64 Debug",
+      "configurePreset": "x64",
+      "configuration": "Debug"
+    },
+    {
+      "name": "x86-release",
+      "displayName": "Build x86 Release",
+      "configurePreset": "x86",
+      "configuration": "Release"
+    },
+    {
+      "name": "x86-debug",
+      "displayName": "Build x86 Debug",
+      "configurePreset": "x86",
+      "configuration": "Debug"
+    },
+    {
+      "name": "clangd",
+      "displayName": "Build x64 (Ninja + clang-cl)",
+      "configurePreset": "clangd"
+    },
+    {
+      "name": "clangd-x86",
+      "displayName": "Build x86 (Ninja + clang-cl)",
+      "configurePreset": "clangd-x86"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "x64-release",
+      "displayName": "Test x64 Release",
+      "configurePreset": "x64",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "x64-debug",
+      "displayName": "Test x64 Debug",
+      "configurePreset": "x64",
+      "configuration": "Debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "x86-release",
+      "displayName": "Test x86 Release",
+      "configurePreset": "x86",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "x86-debug",
+      "displayName": "Test x86 Debug",
+      "configurePreset": "x86",
+      "configuration": "Debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "clangd",
+      "displayName": "Test x64 (Ninja + clang-cl)",
+      "configurePreset": "clangd",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "clangd-x86",
+      "displayName": "Test x86 (Ninja + clang-cl)",
+      "configurePreset": "clangd-x86",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ],
+  "workflowPresets": [
+    {
+      "name": "x64-release",
+      "displayName": "Configure + build + test x64 Release",
+      "steps": [
+        { "type": "configure", "name": "x64" },
+        { "type": "build", "name": "x64-release" },
+        { "type": "test", "name": "x64-release" }
+      ]
+    },
+    {
+      "name": "x86-release",
+      "displayName": "Configure + build + test x86 Release",
+      "steps": [
+        { "type": "configure", "name": "x86" },
+        { "type": "build", "name": "x86-release" },
+        { "type": "test", "name": "x86-release" }
+      ]
+    }
+  ]
+}

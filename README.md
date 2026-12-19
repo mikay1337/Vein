@@ -15,15 +15,47 @@ and `asmjit`.
 ## Building
 
 ```powershell
+# Presets (CMakePresets.json):
+cmake --preset x64
+cmake --build --preset x64-release
+ctest --preset x64-release              # 6/6
+
+cmake --preset x86
+cmake --build --preset x86-release
+ctest --preset x86-release              # 6/6
+
+# Or configure + build + test in one go:
+cmake --workflow --preset x64-release
+cmake --workflow --preset x86-release
+
+# Equivalent manual commands:
 cmake -S . -B out/x64 -A x64
 cmake --build out/x64 --config Release
-
-cmake -S . -B out/x86 -A Win32
-cmake --build out/x86 --config Release
-
-ctest --test-dir out/x64 -C Release   # 6/6
-ctest --test-dir out/x86 -C Release   # 6/6
+ctest --test-dir out/x64 -C Release
 ```
+
+Configure presets: `x64`, `x86`, `clangd` (Ninja + clang-cl, writes
+`out/clangd/compile_commands.json`), `clangd-x86`. Build presets:
+`x64-release`, `x64-debug`, `x86-release`, `x86-debug`, `clangd`,
+`clangd-x86`. Test presets mirror the build presets; workflows
+`x64-release` / `x86-release` run configure+build+test.
+
+### Tooling (clang-format / clang-tidy / clangd)
+
+- `.clang-format` — repo style (2 spaces, Allman, 120 cols, trailing return
+  types, left-bound pointers). `clang-format -i <files>` or
+  `git clang-format`.
+- `.clang-tidy` — correctness/lifetime focused check set (bugprone,
+  clang-analyzer, cert, concurrency, performance, portability) with the noisy
+  style/format checks disabled. Run with a compile database:
+  `clang-tidy -p out/clangd <files>`.
+- `.clangd` — language server config. The Visual Studio generator does not
+  emit a compilation database, so configure the Ninja preset first:
+  `cmake --preset clangd` (clang-cl and the Windows SDK headers must be
+  discoverable; a Visual Studio Developer Prompt works), then `clangd` uses
+  `out/clangd` automatically. Switch
+  `CompileFlags.CompilationDatabase` to `out/clangd-x86` to analyse the
+  32-bit build.
 
 Options: `-DVEIN_BUILD_TESTS=ON` (default), `-DVEIN_USE_SYSTEM_ASMJIT=ON`
 to use a system asmjit instead of the pinned FetchContent copy, and

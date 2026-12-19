@@ -126,7 +126,7 @@ auto read_ptr(std::span<const std::uint8_t> buf, std::size_t offset) -> std::opt
   if (offset > buf.size() || buf.size() - offset < sizeof(T))
     return std::nullopt;
   T value{};
-  std::memcpy(&value, buf.data() + offset, sizeof(value));
+  std::memcpy(static_cast<void*>(&value), buf.data() + offset, sizeof(value));
   return value;
 }
 

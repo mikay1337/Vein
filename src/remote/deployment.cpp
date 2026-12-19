@@ -26,7 +26,7 @@ auto deploy_stub(const RemoteMemory& mem, const std::vector<std::uint8_t>& code,
   region.code_bytes = code.size();
   region.data_bytes = data.size();
   const std::size_t data_page = region.data_offset(region);
-  const std::size_t total = data_page + align_up(data.size() == 0 ? kPageSize : data.size(), kPageSize);
+  const std::size_t total = data_page + align_up(data.empty() ? kPageSize : data.size(), kPageSize);
   region.size = total;
 
   auto base_result = low ? mem.allocate_low(total, PAGE_READWRITE) : mem.allocate(0, total, PAGE_READWRITE);

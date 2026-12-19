@@ -1,0 +1,95 @@
+# Vein clang-tidy configuration.
+# Focus: correctness and lifetime/UB checks for a Windows-targeting C++20
+# library that generates x86/x64 machine code and pokes remote memory.
+# Style/naming/format checks are deliberately NOT enabled (clang-format owns
+# formatting; the code base uses trailing return types, `auto` and Allman).
+---
+Checks: >-
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-assignment-in-if-condition,
+  -bugprone-branch-clone,
+  -bugprone-implicit-widening-of-multiplication-result,
+  -bugprone-macro-parentheses,
+  -bugprone-misplaced-widening-cast,
+  -bugprone-narrowing-conversions,
+  -bugprone-reserved-identifier,
+  -bugprone-sizeof-expression,
+  -bugprone-string-constructor,
+  -bugprone-unchecked-optional-access,
+  -bugprone-use-after-move,
+  -bugprone-throw-keyword-missing,
+  -bugprone-exception-escape,
+  -bugprone-unchecked-string-to-number-conversion,
+  cert-*,
+  -cert-err58-cpp,
+  -cert-err34-c,
+  -cert-msc50-cpp,
+  -cert-err33-c,
+  clang-analyzer-*,
+  -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
+  -clang-analyzer-deadcode.DeadStores,
+  concurrency-*,
+  misc-*,
+  -misc-include-cleaner,
+  -misc-non-private-member-variables-in-classes,
+  -misc-use-anonymous-namespace,
+  -misc-definitions-in-headers,
+  -misc-unused-parameters,
+  -misc-const-correctness,
+  performance-*,
+  -performance-enum-size,
+  -performance-avoid-endl,
+  -performance-unnecessary-value-param,
+  -performance-unnecessary-copy-initialization,
+  -performance-no-int-to-ptr,
+  portability-*,
+  -portability-avoid-pragma-once,
+  -portability-template-virtual-member-function,
+  readability-*,
+  -readability-braces-around-statements,
+  -readability-else-after-return,
+  -readability-identifier-length,
+  -readability-identifier-naming,
+  -readability-implicit-bool-conversion,
+  -readability-magic-numbers,
+  -readability-misleading-indentation,
+  -readability-named-parameter,
+  -readability-non-const-parameter,
+  -readability-uppercase-literal-suffix,
+  -readability-use-anyofallof,
+  -readability-function-cognitive-complexity,
+  -readability-function-size,
+  -readability-avoid-nested-conditional-operator,
+  -readability-avoid-unconditional-preprocessor-if,
+  -readability-redundant-member-init,
+  -readability-suspicious-call-argument,
+  -readability-enum-initial-value,
+  -readability-const-return-type,
+  -readability-math-missing-parentheses,
+  -readability-redundant-typename,
+  -readability-inconsistent-ifelse-braces,
+  -readability-duplicate-include,
+  -readability-qualified-auto,
+  -readability-static-accessed-through-instance,
+  -readability-avoid-const-params-in-decls,
+  -readability-use-concise-preprocessor-directives,
+  -readability-convert-member-functions-to-static,
+  -readability-static-definition-in-anonymous-namespace,
+  -readability-container-data-pointer
+
+WarningsAsErrors: ''
+HeaderFilterRegex: '.*[\\/](include[\\/]vein|src|tests)[\\/].*\.(hpp|h|cpp)$'
+FormatStyle: file
+UseColor: true
+
+CheckOptions:
+  - key: bugprone-narrowing-conversions.WarnOnIntegerToFloatingPointNarrowingConversion
+    value: 'false'
+  - key: misc-definitions-in-headers.HeaderFileExtensions
+    value: 'h,hpp,inc'
+  - key: bugprone-unused-return-value.AllowedTypes
+    value: 'std::*;vein::*'
+  - key: performance-move-const-arg.CheckTriviallyCopyableMove
+    value: 'false'

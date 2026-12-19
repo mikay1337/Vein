@@ -71,8 +71,10 @@ namespace Pe
       const auto* const dosHeader = dos();
       if (!dosHeader)
         return false;
+      // e_lfanew points at the PE signature; the optional header follows the
+      // 4-byte signature and the 20-byte IMAGE_FILE_HEADER.
       const std::size_t optOffset = static_cast<std::size_t>(dosHeader->e_lfanew) + sizeof(std::uint32_t) +
-                                    sizeof(typename Types::DosHeader::e_res) * 0 + sizeof(ImageFileHeader);
+                                    sizeof(ImageFileHeader);
       if (optOffset > data_.size() || (data_.size() - optOffset) < sizeof(OptHeader))
         return false;
       const std::size_t sectionsOffset = optOffset + ntHeader->FileHeader.SizeOfOptionalHeader;

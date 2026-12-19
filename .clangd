@@ -1,0 +1,84 @@
+# clangd configuration (used by the `clangd` language server: editors such as
+# VS Code, Neovim, CLion, and the `clangd` binary itself).
+#
+# The authoritative build flags come from a compilation database produced by
+# CMake. The Visual Studio generator does NOT write compile_commands.json, so
+# configure one of the Ninja presets instead:
+#
+#   cmake --preset clangd          # x64 database in out/clangd
+#   cmake --preset clangd-x86      # x86 database in out/clangd-x86
+#
+# Then point `CompilationDatabase` below at the directory you want active:
+# `out/clangd` (x64) is the default; switch to `out/clangd-x86` to analyse the
+# 32-bit build. (clangd reads exactly one database per project root.)
+CompileFlags:
+  CompilationDatabase: out/clangd
+  # MSVC-targeted translation units: let clang accept the Windows headers and
+  # the codegen's use of `__declspec`, `__stdcall`, `#pragma comment(lib)`.
+  Add:
+    - -fms-extensions
+    - -fms-compatibility
+    - -fdelayed-template-parsing
+    - -Wno-unknown-pragmas
+    - -Wno-microsoft-enum-forward-reference
+  # CMake passes MSVC-style flags that clang would warn about; strip the
+  # performance-only ones clangd cannot interpret.
+  Remove:
+    - -fdiagnostics-color*
+    - -fcolor-diagnostics
+    - -WX
+    - /WX
+    - /MP*
+    - /Zc:*
+    - /permissive-*
+    - /Gm*
+    - /external:*
+
+Diagnostics:
+  ClangTidy:
+    Add:
+      - bugprone-*
+      - clang-analyzer-*
+      - performance-*
+      - cert-*
+      - concurrency-*
+    Remove:
+      - bugprone-easily-swappable-parameters
+      - bugprone-narrowing-conversions
+      - bugprone-unchecked-optional-access
+      - bugprone-use-after-move
+      - clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling
+      - performance-avoid-endl
+    CheckOptions:
+      bugprone-unused-return-value.AllowedTypes: 'std::*;vein::*'
+      misc-definitions-in-headers.HeaderFileExtensions: 'h,hpp,inc'
+  UnusedIncludes: Strict
+  MissingIncludes: Strict
+  Suppress:
+    - 'win32_*'
+
+Hover:
+  ShowAKA: Yes
+
+InlayHints:
+  Enabled: Yes
+  ParameterNames: Yes
+  DeducedTypes: Yes
+  Designators: Yes
+
+# Keep the memory-mapped index out of the build tree.
+Index:
+  Background: Build
+
+Completion:
+  AllScopes: Yes
+  ArgumentLists: FullPlaceholders
+
+SemanticTokens:
+  Enabled: Yes
+
+Style:
+  FullyQualifiedNamespaces:
+    - vein
+  QuotedHeaders:
+    - '.*'
