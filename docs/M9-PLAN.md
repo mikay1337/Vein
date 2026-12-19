@@ -324,6 +324,26 @@ residu RWX, tidak ada handle leak; commit di `dev`.
    path (DllMain FALSE + rollback loader entry/TLS/dir), cross-bitness,
    README + PRD status M9, catatan residual risks.
 
+### 5.1 Catatan M9.8 (hasil hardening)
+
+- `hardening_test` sekarang sadar loader-owned TLS: setiap hasil stress
+  dihitung `released` (manual TLS) atau `refused` eksplisit
+  (`ErrorCode::Unsupported` untuk loader-owned) — tidak ada image yang
+  di-unmap diam-diam. Stress 100 iterasi lulus tanpa kebocoran handle.
+- Uji residu RWX diperluas ke blok metadata loader (terpisah pada
+  `SectionView`, embedded tail pada `PrivateAllocation`) dan ke seluruh
+  alokasi private (image + tail): tidak ada `PAGE_EXECUTE_READWRITE`.
+- Cross-bitness: arah x64 host → x86 target adalah satu-satunya arah
+  lintas-bitness yang bisa mengeksekusi thread; arah x86 host → x64 target
+  ditolak OS (`NtCreateThreadEx` → `STATUS_ACCESS_DENIED`) dan didokumentasikan
+  di matriks README + PRD.
+- Residual risk tetap: rollback TLS loader-owned (ditunda,
+  `docs/M9-FUTURE-TASKS.md`), variasi build ntdll di luar tabel exact-build
+  (fallback manual TLS), dan loader lock yang bisa tertahan pada timeout.
+- Status: M0–M9 selesai; `ctest` x64 6/6 dan x86 6/6; mode manual map (mm,
+  mmf, mmft, fallback, shift, seh, cross, crossseh, loader, ll, facade)
+  lulus di kedua build host.
+
 ## 6. Risiko & pertanyaan terbuka
 
 - **Urutan Protect vs DllMain** di PRD vs implementasi M4 saat ini (§3).
