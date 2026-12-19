@@ -85,7 +85,7 @@ constexpr auto has_option(OptionsType opt, auto option) -> bool
 
 // Default ManualMap feature set: the v1/M9 pipeline behaviour. Cloaking and
 // thread-creation bits are NOT in this set (they are unsupported anyway).
-// `InjectionParam::options == 0` means "use these defaults"; composing any
+// `InjectionOptions::options == 0` means "use these defaults"; composing any
 // explicit bitmask replaces them, so start from this value if you only want
 // to change one bit:
 //   auto bits = vein::unset_option(vein::kDefaultManualMapOptions,
@@ -128,7 +128,7 @@ enum class LogLevel : std::uint8_t
 
 // User-defined host-side diagnostic callback:
 //   void(LogLevel level, std::string_view message, void* user_context)
-// `user_context` is `InjectionParam::log_context`. It runs on the calling
+// `user_context` is `InjectionOptions::log_context`. It runs on the calling
 // host thread during inject(); it is never called from the target process and
 // receives no target pointers. Leaving it empty costs nothing.
 //
@@ -136,10 +136,14 @@ enum class LogLevel : std::uint8_t
 using LogFn = std::function<void(LogLevel, std::string_view, void*)>;
 
 // ---------------------------------------------------------------------------
-// InjectionParam: complete parameter block for vein::inject().
-// `using Options = InjectionParam` keeps existing callers compiling.
+// InjectionOptions: the option payload of an injection (everything that is
+// not the target/image selection). `using Options = InjectionOptions` keeps
+// the positional inject(pid, image, method, executor, options) API and old
+// callers compiling. The aggregate request struct `vein::InjectionParam`
+// (vein.hpp) flattens these fields so it can be built with designated
+// initializers.
 // ---------------------------------------------------------------------------
-struct InjectionParam
+struct InjectionOptions
 {
   std::chrono::milliseconds timeout{5000};
 
@@ -174,9 +178,9 @@ struct InjectionParam
   std::uint32_t flags{0};
 };
 
-using Options = InjectionParam;
+using Options = InjectionOptions;
 
-inline auto resolved_user_data(const InjectionParam& p) noexcept -> std::uintptr_t
+inline auto resolved_user_data(const InjectionOptions& p) noexcept -> std::uintptr_t
 {
   return p.dllmain_reserved != 0 ? p.dllmain_reserved : p.user_data;
 }
@@ -185,7 +189,7 @@ inline auto resolved_user_data(const InjectionParam& p) noexcept -> std::uintptr
 //   * options != 0    -> exactly those bits,
 //   * else flags != 0 -> legacy `flags` slot,
 //   * else            -> kDefaultManualMapOptions.
-inline auto resolved_option_bits(const InjectionParam& p) noexcept -> OptionsType
+inline auto resolved_option_bits(const InjectionOptions& p) noexcept -> OptionsType
 {
   if (p.options != 0)
     return p.options;
@@ -194,7 +198,7 @@ inline auto resolved_option_bits(const InjectionParam& p) noexcept -> OptionsTyp
   return kDefaultManualMapOptions;
 }
 
-inline auto has_option(const InjectionParam& p, auto option) noexcept -> bool
+inline auto has_option(const InjectionOptions& p, auto option) noexcept -> bool
 {
   return has_option(resolved_option_bits(p), option);
 }
@@ -294,7 +298,7 @@ inline void emit_log(LogLevel level, std::string_view message)
     sink.fn(level, message, sink.context);
 }
 
-inline void log_message(const InjectionParam& p, LogLevel level, std::string_view message)
+inline void log_message(const InjectionOptions& p, LogLevel level, std::string_view message)
 {
   if (p.log)
     p.log(level, message, p.log_context);
@@ -310,7 +314,7 @@ inline void log_message(const InjectionParam& p, LogLevel level, std::string_vie
 //   VEIN_LOG_DEBUG("base=0x{:X}", base);
 //
 // Sink resolution: the ScopedLogSink installed by inject() (from
-// InjectionParam::log / log_context) on this thread, else the global sink
+// InjectionOptions::log / log_context) on this thread, else the global sink
 // installed with set_global_log_sink(). When no sink is active the format
 // string and arguments are not evaluated at all.
 //

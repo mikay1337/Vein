@@ -877,6 +877,7 @@ void test_injection_param(vein::Process& self)
   const auto path = exe_dir() / "vein_fixture_native.dll";
 
   // 1) user_data -> lpReserved + log callback captures a terminal message.
+  // Built with the aggregate single-call API: vein::inject(param).
   {
     auto img = vein::Image::load_file(path);
     check(img.success(), "params fixture image loads");
@@ -884,17 +885,23 @@ void test_injection_param(vein::Process& self)
       return;
     std::vector<std::string> messages;
     std::size_t callback_context = 0;
-    vein::InjectionParam param{};
-    param.user_data = 0xFEEDFACEu;
-    param.log_context = &callback_context;
-    param.log = [&](vein::LogLevel level, std::string_view text, void* ctx) {
-      messages.emplace_back(text);
-      if (ctx == &callback_context)
-        ++callback_context;
-      (void)level;
+    vein::InjectionParam param{
+        .pid = 0,
+        .process = &self,
+        .image = img.value(),
+        .method = vein::InjectionType::ManualMap,
+        .execution_type = vein::ExecutionType::NtCreateThreadEx,
+        .user_data = 0xFEEDFACEu,
+        .log =
+            [&](vein::LogLevel level, std::string_view text, void* ctx) {
+              messages.emplace_back(text);
+              if (ctx == &callback_context)
+                ++callback_context;
+              (void)level;
+            },
+        .log_context = &callback_context,
     };
-    auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
-                            vein::ExecutionType::NtCreateThreadEx, param);
+    auto res = vein::inject(param);
     check(res.success(), "ManualMap with InjectionParam succeeds");
     if (res)
     {
@@ -939,17 +946,53 @@ void test_injection_param(vein::Process& self)
                   static_cast<unsigned>(res.error().code));
   }
 
+  // 1b) PID overload of inject(param) + alias fields `injection_type` /
+  // `execution_type` (LoadLibraryX).
+  {
+    auto img = vein::Image::load_file(path);
+    check(img.success(), "params fixture image reloads for pid overload");
+    if (!img)
+      return;
+    vein::InjectionParam param{
+        .pid = ::GetCurrentProcessId(),
+        .image = img.value(),
+        .injection_type = vein::InjectionType::LoadLibraryX,
+        .execution_type = vein::ExecutionType::NtCreateThreadEx,
+        .timeout = std::chrono::milliseconds{5000},
+    };
+    auto res = vein::inject(param);
+    check(res.success(), "inject(param) PID overload LoadLibraryX succeeds");
+    if (res)
+      check(res.value().image_base_or_module != 0, "LoadLibraryX via inject(param) returned a module");
+  }
+
+  // 1c) Missing target (.pid == 0 and .process == nullptr) is rejected.
+  {
+    auto img = vein::Image::load_file(path);
+    if (!img)
+      return;
+    vein::InjectionParam param{};
+    param.image = img.value();
+    param.method = vein::InjectionType::LoadLibraryX;
+    auto res = vein::inject(param);
+    check(!res.success() && res.error().code == vein::ErrorCode::InvalidArgument,
+          "inject(param) without pid/process rejected");
+  }
+
   // 2) MapFromMemory forces the private allocate+copy path.
   {
     auto img = vein::Image::load_file(path);
     check(img.success(), "params fixture image reloads");
     if (!img)
       return;
-    vein::InjectionParam param{};
-    param.options = vein::kDefaultManualMapOptions |
-                    vein::make_options(vein::ManualMapOptions::MapFromMemory);
-    auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
-                            vein::ExecutionType::NtCreateThreadEx, param);
+    vein::InjectionParam param{
+        .process = &self,
+        .image = img.value(),
+        .method = vein::InjectionType::ManualMap,
+        .options = vein::kDefaultManualMapOptions |
+                   vein::make_options(vein::ManualMapOptions::MapFromMemory),
+    };
+    auto res = vein::inject(param);
     check(res.success(), "ManualMap(MapFromMemory) succeeds");
     if (res)
     {
@@ -965,11 +1008,14 @@ void test_injection_param(vein::Process& self)
     check(img.success(), "params fixture image reloads");
     if (!img)
       return;
-    vein::InjectionParam param{};
-    param.options = vein::unset_option(vein::kDefaultManualMapOptions,
-                                       vein::ManualMapOptions::CleanDataDir);
-    auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
-                            vein::ExecutionType::NtCreateThreadEx, param);
+    vein::InjectionParam param{
+        .process = &self,
+        .image = img.value(),
+        .method = vein::InjectionType::ManualMap,
+        .options = vein::unset_option(vein::kDefaultManualMapOptions,
+                                      vein::ManualMapOptions::CleanDataDir),
+    };
+    auto res = vein::inject(param);
     check(res.success(), "ManualMap(no CleanDataDir) succeeds");
     if (res)
     {
@@ -987,12 +1033,15 @@ void test_injection_param(vein::Process& self)
     check(img.success(), "params fixture image reloads");
     if (!img)
       return;
-    vein::InjectionParam param{};
-    param.options = vein::unset_option(
-        vein::set_option(vein::kDefaultManualMapOptions, vein::ManualMapOptions::NoRunDllMain),
-        vein::ManualMapOptions::CleanDataDir);
-    auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
-                            vein::ExecutionType::NtCreateThreadEx, param);
+    vein::InjectionParam param{
+        .process = &self,
+        .image = img.value(),
+        .method = vein::InjectionType::ManualMap,
+        .options = vein::unset_option(
+            vein::set_option(vein::kDefaultManualMapOptions, vein::ManualMapOptions::NoRunDllMain),
+            vein::ManualMapOptions::CleanDataDir),
+    };
+    auto res = vein::inject(param);
     check(res.success(), "ManualMap(NoRunDllMain) succeeds");
     if (res)
     {
@@ -1012,10 +1061,13 @@ void test_injection_param(vein::Process& self)
     auto img = vein::Image::load_file(path);
     if (!img)
       return;
-    vein::InjectionParam param{};
-    param.options = vein::make_options(vein::CloakOptions::EraseHeader);
-    auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
-                            vein::ExecutionType::NtCreateThreadEx, param);
+    vein::InjectionParam param{
+        .process = &self,
+        .image = img.value(),
+        .method = vein::InjectionType::ManualMap,
+        .options = vein::make_options(vein::CloakOptions::EraseHeader),
+    };
+    auto res = vein::inject(param);
     check(!res.success() && res.error().code == vein::ErrorCode::Unsupported,
           "cloaking option rejected with Unsupported");
   }
@@ -1025,12 +1077,15 @@ void test_injection_param(vein::Process& self)
     auto img = vein::Image::load_file(path);
     if (!img)
       return;
-    vein::InjectionParam param{};
-    param.image_shift = 0x10000u;
-    param.options = vein::unset_option(vein::kDefaultManualMapOptions,
-                                       vein::ManualMapOptions::ShiftModuleBase);
-    auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
-                            vein::ExecutionType::NtCreateThreadEx, param);
+    vein::InjectionParam param{
+        .process = &self,
+        .image = img.value(),
+        .method = vein::InjectionType::ManualMap,
+        .options = vein::unset_option(vein::kDefaultManualMapOptions,
+                                      vein::ManualMapOptions::ShiftModuleBase),
+        .image_shift = 0x10000u,
+    };
+    auto res = vein::inject(param);
     check(!res.success() && res.error().code == vein::ErrorCode::InvalidArgument,
           "image_shift without ShiftModuleBase rejected");
   }

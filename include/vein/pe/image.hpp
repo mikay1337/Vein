@@ -37,6 +37,34 @@ class Image
  public:
   Image() = default;
 
+  // Copy is deep: the owned bytes are duplicated and `data_` is re-bound to
+  // the new buffer (the default copy would leave it pointing at the source
+  // image's storage). Move keeps the same buffer, so `data_` stays valid.
+  Image(const Image& other) { *this = other; }
+  auto operator=(const Image& other) -> Image&
+  {
+    if (this != &other)
+    {
+      owned_ = other.owned_;
+      source_path_ = other.source_path_;
+      data_ = owned_;
+      arch_ = other.arch_;
+      image_base_ = other.image_base_;
+      size_of_image_ = other.size_of_image_;
+      size_of_headers_ = other.size_of_headers_;
+      entry_point_rva_ = other.entry_point_rva_;
+      file_alignment_ = other.file_alignment_;
+      section_alignment_ = other.section_alignment_;
+      is_dll_ = other.is_dll_;
+      sections_ = other.sections_;
+      for (int i = 0; i < 16; ++i)
+        directories_[i] = other.directories_[i];
+    }
+    return *this;
+  }
+  Image(Image&&) noexcept = default;
+  auto operator=(Image&&) noexcept -> Image& = default;
+
   // Loads from disk; the source path is remembered so LoadLibraryX can hand
   // it to the target as a wide path string.
   static auto load_file(const std::filesystem::path& path) -> Result<Image>;

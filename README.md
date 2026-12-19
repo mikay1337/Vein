@@ -59,17 +59,21 @@ int main(int argc, char** argv)
     return 1;
   }
 
-  vein::InjectionParam param{};
-  param.timeout = std::chrono::milliseconds{5000};
-  param.user_data = reinterpret_cast<std::uintptr_t>(&some_caller_state);  // DllMain lpReserved
-  param.log = [](vein::LogLevel level, std::string_view msg, void* ctx) {
-    (void)ctx;
-    std::printf("[vein %u] %.*s\n", static_cast<unsigned>(level),
-                static_cast<int>(msg.size()), msg.data());
+  vein::InjectionParam param{
+      .pid = pid,
+      .image = image.value(),
+      .method = vein::InjectionType::ManualMap,
+      .execution_type = vein::ExecutionType::NtCreateThreadEx,
+      .timeout = std::chrono::milliseconds{5000},
+      .user_data = reinterpret_cast<std::uintptr_t>(&some_caller_state),  // DllMain lpReserved
+      .log = [](vein::LogLevel level, std::string_view msg, void* ctx) {
+        (void)ctx;
+        std::printf("[vein %u] %.*s\n", static_cast<unsigned>(level),
+                    static_cast<int>(msg.size()), msg.data());
+      },
   };
 
-  auto result = vein::inject(pid, image.value(), vein::InjectionType::ManualMap,
-                             vein::ExecutionType::NtCreateThreadEx, param);
+  auto result = vein::inject(param);
   if (!result)
   {
     const auto& e = result.error();
@@ -96,18 +100,56 @@ operation returns `Result<T>` with an `Error` on failure.
 
 ### `vein::inject`
 
+Primary (single-call, aggregate parameter):
+
+```cpp
+Result<InjectionResult> inject(const InjectionParam& param);
+```
+
+```cpp
+vein::InjectionParam param{
+    .pid = pid,                                     // or .process = &process
+    .image = image,
+    .method = vein::InjectionType::ManualMap,       // alias: .injection_type
+    .execution_type = vein::ExecutionType::NtCreateThreadEx,
+    .timeout = std::chrono::milliseconds{5000},
+    .user_data = reinterpret_cast<std::uintptr_t>(&state),
+    .options = vein::kDefaultManualMapOptions,
+    .load_flags = 0,
+    .image_shift = 0,
+    .log = my_log_fn,
+    .log_context = my_ctx,
+};
+auto result = vein::inject(param);
+```
+
+`InjectionParam` fields:
+
+| Field | Meaning |
+|---|---|
+| `pid` | Target process id. Used when `process == nullptr`; `0` + no process is rejected with `InvalidArgument` |
+| `process` | Optional open `Process*` (reuses the handle); wins over `pid` |
+| `image` | `Image` by value (copied; may outlive the `Result<Image>` it came from) |
+| `method` / `injection_type` | `InjectionType` (alias; `method` wins if both set; default `LoadLibraryX`) |
+| `execution_type` | `ExecutionType` (default `NtCreateThreadEx`) |
+| `timeout`, `user_data`, `options`, `load_flags`, `image_shift`, `log`, `log_context` | Same meaning as in `InjectionOptions` above |
+| `dllmain_reserved`, `flags` | Legacy aliases (`dllmain_reserved` wins when non-zero; `flags` used when `options == 0`) |
+
+Positional overloads are kept (`Options` is now `using Options = InjectionOptions`,
+the option payload only):
+
 ```cpp
 Result<InjectionResult> inject(std::uint32_t pid, const Image& image,
                                InjectionType method, ExecutionType executor,
-                               const InjectionParam& options = {});
+                               const Options& options = {});
 
 Result<InjectionResult> inject(Process& process, const Image& image,
                                InjectionType method, ExecutionType executor,
-                               const InjectionParam& options = {});
+                               const Options& options = {});
 ```
 
 Validates image/target architecture match, the DLL is a DLL, and options
-(see `InjectionParam`); then dispatches by `InjectionType`. The PID
+(see `InjectionOptions`); then dispatches by `InjectionType`. The PID
 overload opens the process with the minimal rights needed
 (create thread, query, VM operation/read/write, suspend/resume) and closes
 it when the call returns; use the `Process&` overload to reuse an open
@@ -144,7 +186,7 @@ require a file-backed image (`Image::load_file`) — the target loads by path.
 per-build scan gated on the target ntdll TimeDateStamp is not implemented;
 no address is ever guessed.
 
-### `InjectionParam` (`using Options = InjectionParam`)
+### `InjectionOptions` (`using Options = InjectionOptions`)
 
 `include/vein/core/options.hpp`. The old legacy `Injector` options model
 (bitmask enums + `make_options`/`set_option`/`unset_option`/`has_option`)
@@ -175,7 +217,7 @@ constexpr bool has_option(OptionsType, auto option);
 enum class LogLevel : std::uint8_t { Trace = 0, Debug, Info, Warn, Error };
 using LogFn = std::function<void(LogLevel, std::string_view, void*)>;
 
-struct InjectionParam {
+struct InjectionOptions {
   std::chrono::milliseconds timeout{5000};
   std::uintptr_t user_data{0};   // lpReserved for DllMain(DLL_PROCESS_ATTACH)
   OptionsType options{0};        // 0 == kDefaultManualMapOptions
@@ -184,10 +226,11 @@ struct InjectionParam {
   LogFn log{};                   // user-defined host log callback
   void* log_context{nullptr};    // opaque pointer passed as 3rd callback arg
 
-  // legacy compatibility fields (pre-InjectionParam):
+  // legacy compatibility fields (pre-InjectionOptions):
   std::uintptr_t dllmain_reserved{0};  // old name of user_data
   std::uint32_t flags{0};              // old name of options
 };
+using Options = InjectionOptions;  // positional inject(pid, ...) payload
 ```
 
 - `timeout` — how long `inject` waits for the in-target stub to finish.

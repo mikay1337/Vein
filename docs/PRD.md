@@ -263,7 +263,7 @@ enum class ManualMapOptions : std::uint8_t {
 enum class LogLevel : std::uint8_t { Trace = 0, Debug, Info, Warn, Error };
 using LogFn = std::function<void(LogLevel, std::string_view, void*)>;
 
-struct InjectionParam {
+struct InjectionOptions {
   std::chrono::milliseconds timeout{5000};
   std::uintptr_t user_data{0};   // lpReserved DllMain(DLL_PROCESS_ATTACH)
   OptionsType options{0};        // 0 == kDefaultManualMapOptions
@@ -273,7 +273,32 @@ struct InjectionParam {
   void* log_context{nullptr};
   // kompatibilitas: dllmain_reserved, flags
 };
-using Options = InjectionParam;
+using Options = InjectionOptions;
+
+// API sekali-panggil (aggregate, designated initializers):
+//   vein::InjectionParam param{ .pid = pid, .image = image,
+//       .method = vein::InjectionType::LoadLibraryX,
+//       .execution_type = vein::ExecutionType::NtCreateThreadEx, ... };
+//   auto r = vein::inject(param);
+struct InjectionParam {
+  std::uint32_t pid{0};
+  Process* process{nullptr};
+  Image image{};
+  std::optional<InjectionType> method{};
+  std::optional<InjectionType> injection_type{};      // alias
+  std::optional<ExecutionType> execution_type{};
+  std::chrono::milliseconds timeout{5000};
+  std::uintptr_t user_data{0};
+  OptionsType options{0};
+  std::uint32_t load_flags{0};
+  std::uint32_t image_shift{0};
+  LogFn log{};
+  void* log_context{nullptr};
+  std::uintptr_t dllmain_reserved{0};
+  std::uint32_t flags{0};
+};
+
+Result<InjectionResult> inject(const InjectionParam& param);
 
 // Nilai tambahan FR-12/FR-13 (post-v1, belum terimplementasi):
 //   InjectionType: LoadLibraryExW, LdrLoadDll, LdrpLoadDll,
@@ -284,13 +309,13 @@ Result<InjectionResult> inject(std::uint32_t pid,
                                const Image& image,
                                InjectionType method,
                                ExecutionType executor,
-                               const InjectionParam& options = {});
+                               const InjectionOptions& options = {});
 
 Result<InjectionResult> inject(Process& process,
                                const Image& image,
                                InjectionType method,
                                ExecutionType executor,
-                               const InjectionParam& options = {});
+                               const InjectionOptions& options = {});
 
 } // namespace vein
 ```

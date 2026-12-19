@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
+#include <string_view>
 
 #include "vein/core/arch.hpp"
 #include "vein/core/options.hpp"
@@ -109,6 +111,101 @@ struct InjectionResult
 // not already been released; LoadLibraryX/loader results own no live image.
 Result<void> release_image(Process& process, const InjectionResult& result);
 
+namespace detail
+{
+struct NoPidTag
+{
+};
+}  // namespace detail
+
+// ---------------------------------------------------------------------------
+// InjectionParam: aggregate request for the single-call API
+//
+//   vein::InjectionParam param{
+//       .pid = pid,
+//       .image = image,
+//       .method = vein::InjectionType::LoadLibraryX,
+//       .execution_type = vein::ExecutionType::NtCreateThreadEx,
+//       .timeout = std::chrono::milliseconds{3000},
+//       .user_data = reinterpret_cast<std::uintptr_t>(&state),
+//       .log = [](vein::LogLevel level, std::string_view msg, void* ctx) { ... },
+//   };
+//   auto result = vein::inject(param);
+//
+// The option fields (`timeout`, `user_data`, `options`, `load_flags`,
+// `image_shift`, `log`, `log_context`) are the same set as `InjectionOptions`
+// and are forwarded verbatim; `using Options = InjectionOptions` still exists
+// for the positional overload below. `image` is stored by value (Image's copy
+// constructor deep-copies the file bytes), so the param may outlive the
+// Result<Image> it was built from.
+// ---------------------------------------------------------------------------
+struct InjectionParam
+{
+  // --- target selection ---------------------------------------------------
+  // Use `pid` OR `process`; when `process` is non-null it wins and `pid` is
+  // ignored. The Process overload lets a caller reuse one open handle.
+  std::uint32_t pid{0};
+  Process* process{nullptr};
+
+  // --- image --------------------------------------------------------------
+  Image image{};
+
+  // --- injection/execution method -----------------------------------------
+  // `method` is the primary field; `injection_type` is an accepted alias
+  // (which one is set wins; both set -> `method`). Default: LoadLibraryX.
+  std::optional<InjectionType> method{};
+  std::optional<InjectionType> injection_type{};
+  // Thread creation method. Default: NtCreateThreadEx.
+  std::optional<ExecutionType> execution_type{};
+
+  // --- option fields (mirrors InjectionOptions) ---------------------------
+  std::chrono::milliseconds timeout{5000};
+  std::uintptr_t user_data{0};       // DllMain lpReserved (ManualMap)
+  OptionsType options{0};            // 0 == kDefaultManualMapOptions
+  std::uint32_t load_flags{0};       // LoadLibraryExW dwFlags
+  std::uint32_t image_shift{0};      // ManualMap base shift
+  LogFn log{};
+  void* log_context{nullptr};
+
+  // Legacy compatibility (pre-InjectionParam): `dllmain_reserved` wins over
+  // `user_data` when non-zero, `flags` is used when `options` is 0.
+  std::uintptr_t dllmain_reserved{0};
+  std::uint32_t flags{0};
+
+  // --- resolved views -----------------------------------------------------
+  [[nodiscard]] auto resolved_method() const noexcept -> InjectionType
+  {
+    if (method)
+      return *method;
+    if (injection_type)
+      return *injection_type;
+    return InjectionType::LoadLibraryX;
+  }
+  [[nodiscard]] auto resolved_execution() const noexcept -> ExecutionType
+  {
+    return execution_type.value_or(ExecutionType::NtCreateThreadEx);
+  }
+  [[nodiscard]] auto options_view() const noexcept -> InjectionOptions
+  {
+    InjectionOptions out{};
+    out.timeout = timeout;
+    out.user_data = user_data;
+    out.options = options;
+    out.load_flags = load_flags;
+    out.image_shift = image_shift;
+    out.log = log;
+    out.log_context = log_context;
+    out.dllmain_reserved = dllmain_reserved;
+    out.flags = flags;
+    return out;
+  }
+};
+
+// Single-call API: `inject(param)`. Uses `param.process` when set, otherwise
+// opens `param.pid` (and closes it before returning).
+Result<InjectionResult> inject(const InjectionParam& param);
+
+// Positional API (kept; `Options` is `InjectionOptions`).
 Result<InjectionResult> inject(std::uint32_t pid,
                                const Image& image,
                                InjectionType method,

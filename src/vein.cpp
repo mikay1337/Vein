@@ -7,6 +7,21 @@
 namespace vein
 {
 
+auto inject(const InjectionParam& param) -> Result<InjectionResult>
+{
+  const InjectionOptions options = param.options_view();
+  const InjectionType method = param.resolved_method();
+  const ExecutionType executor = param.resolved_execution();
+
+  if (param.process != nullptr)
+    return inject(*param.process, param.image, method, executor, options);
+
+  if (param.pid == 0)
+    return Result<InjectionResult>::err(ErrorCode::InvalidArgument,
+                                        "InjectionParam needs either .pid or .process");
+  return inject(param.pid, param.image, method, executor, options);
+}
+
 auto inject(std::uint32_t pid, const Image& image, InjectionType method, ExecutionType executor,
             const Options& options) -> Result<InjectionResult>
 {
@@ -30,11 +45,11 @@ auto inject(Process& process, const Image& image, InjectionType method, Executio
   if (option_bits & ~(kKnownOptionsMask | kUnsupportedOptionsMask))
     return Result<InjectionResult>::err(
         ErrorCode::Unsupported,
-        "unknown InjectionParam.options bits set (not a defined Cloak/ThreadCreation/ManualMap option)");
+        "unknown Options.options bits set (not a defined Cloak/ThreadCreation/ManualMap option)");
   if (option_bits & kUnsupportedOptionsMask)
     return Result<InjectionResult>::err(
         ErrorCode::Unsupported,
-        "InjectionParam.options requests a cloaking/thread-creation/LinkModule option not implemented yet");
+        "Options.options requests a cloaking/thread-creation/LinkModule option not implemented yet");
   if (options.load_flags & ~0x0000FE7Fu)
     return Result<InjectionResult>::err(ErrorCode::InvalidArgument,
                                         "unknown Options.load_flags bits set (not a LOAD_LIBRARY_* flag)");
