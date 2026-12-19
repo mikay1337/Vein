@@ -90,6 +90,10 @@ auto release_image(Process& process, const InjectionResult& result) -> Result<vo
 {
   if (result.remote_alloc_base == 0)
     return Result<void>::err(ErrorCode::InvalidArgument, "result owns no remote allocation");
+  if (result.loader_tls_owned)
+    return Result<void>::err(
+        ErrorCode::Unsupported,
+        "loader-owned TLS: image is linked in the target loader lists; rollback is deferred");
   RemoteMemory mem(process);
   if (result.remote_alloc_kind == RemoteAllocKind::SectionView)
     return mem.unmap_view(result.remote_alloc_base);

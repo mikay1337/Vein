@@ -32,6 +32,7 @@ struct Ntdll
   using NtMapViewOfSectionFn = NtStatus(__stdcall*)(HANDLE, HANDLE, PVOID*, ULONG_PTR, SIZE_T, PLARGE_INTEGER,
                                                    PSIZE_T, ULONG, ULONG, ULONG);
   using NtUnmapViewOfSectionFn = NtStatus(__stdcall*)(HANDLE, PVOID);
+  using NtQueryInformationProcessFn = NtStatus(__stdcall*)(HANDLE, ULONG, void*, ULONG, ULONG*);
 
   HMODULE module{nullptr};
 
@@ -46,6 +47,7 @@ struct Ntdll
   NtCreateSectionFn create_section{nullptr};
   NtMapViewOfSectionFn map_view_of_section{nullptr};
   NtUnmapViewOfSectionFn unmap_view_of_section{nullptr};
+  NtQueryInformationProcessFn query_information_process{nullptr};
 
   bool valid() const noexcept { return module != nullptr; }
 };

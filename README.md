@@ -324,12 +324,20 @@ everywhere until the per-build resolver lands.
 
 ## Limitations
 
-- ManualMap TLS is **injection-thread scoped**: the stub installs the TLS
-  block in the executing thread's slot, runs callbacks + `DllMain`, then
-  clears the slot and frees the block. Mapped-image `__declspec(thread)`
-  variables are therefore only guaranteed during the injection itself
-  (same limitation as the legacy loader); loader-owned TLS via
-  `LdrpHandleTlsData` is not implemented.
+- ManualMap TLS is **injection-thread scoped** on the manual path: the stub
+  installs the TLS block in the executing thread's slot, runs callbacks +
+  `DllMain`, then clears the slot and frees the block. When the target ntdll
+  matches a verified build (exact-build gate: `TimeDateStamp` + `SizeOfImage`
+  + `Machine` + handler prologue), the stub instead adopts loader-owned TLS
+  via a gated `LdrpHandleTlsData`, so mapped-image `__declspec(thread)`
+  variables work for threads created after the injection too. The
+  `loader_tls_owned` result flag reports which path was used.
+- Loader-owned TLS metadata is placed per allocation kind: a `SectionView`
+  keeps the fabricated `LDR_DATA_TABLE_ENTRY` in a separate RW block, while a
+  `PrivateAllocation` embeds it in a page after the image inside the same
+  allocation (`remote_alloc_base + image_shift + round_up(SizeOfImage)`).
+  `release_image` refuses `loader_tls_owned` results because the target loader
+  lists reference them; rollback is deferred to `docs/M9-FUTURE-TASKS.md`.
 - No cloaking flags (`Options::flags`) yet — header erasing, PEB unlink,
   name scrambling, etc. are not available; unknown flag bits are rejected.
 - Internal ntdll loader APIs (`LdrpLoadDll`, `LdrpLoadDllInternal`) return

@@ -30,6 +30,8 @@ auto get_ntdll() -> const Ntdll&
       ntdll.create_section = resolve<Ntdll::NtCreateSectionFn>(ntdll.module, "NtCreateSection");
       ntdll.map_view_of_section = resolve<Ntdll::NtMapViewOfSectionFn>(ntdll.module, "NtMapViewOfSection");
       ntdll.unmap_view_of_section = resolve<Ntdll::NtUnmapViewOfSectionFn>(ntdll.module, "NtUnmapViewOfSection");
+      ntdll.query_information_process =
+          resolve<Ntdll::NtQueryInformationProcessFn>(ntdll.module, "NtQueryInformationProcess");
     }
     return ntdll;
   }();

@@ -328,16 +328,16 @@ berlebih.
 
 | Fitur | Rencana | Status v1 |
 |---|---|---|
-| Section mapping | Petakan image via `NtMapViewOfSection`/`NtCreateSection` (file mapping) ketimbang copy host-side | Belum — saat ini copy header + section ke buffer termap host-side |
+| Section mapping | Petakan image via `NtMapViewOfSection`/`NtCreateSection` (file mapping) ketimbang copy host-side | Terimplementasi (M9.2): default file-backed tanpa shift, fallback copy transparan |
 | Base relocation | `DIR64` (x64) / `HIGHLOW` (x86); skip bila delta 0 | Terimplementasi (M4) |
 | Imports | Normal + delay import via resolver target; tangani ordinal; validasi batas IAT | Terimplementasi (M4) |
 | Delayed imports | Normalisasi descriptor VA-based → RVA-based host-side, lalu walk in-target | Terimplementasi (M4) |
-| SEH support | x64: `RtlAddFunctionTable`; x86: registrasi frame-based SEH/`RtlAddVectoredExceptionHandler` yang tervalidasi | x64 terimplementasi (M4); x86 konservatif (no-op) — dukungan penuh direncanakan |
-| TLS initialization | Loader-owned: `LdrpHandleTlsData` pada entry ter-link ke loader list + `LdrpTlsList`, callback dijalankan eksplisit | Manual per-thread terimplementasi (M4); loader-owned ditunda (butuh entry ter-link, RVA exact-build di-gate TimeDateStamp, callback tidak dijalankan loader). Rollback TLS loader-owned ditunda terpisah — `docs/M9-FUTURE-TASKS.md` |
+| SEH support | x64: `RtlAddFunctionTable`; x86: registrasi frame-based SEH/`RtlAddVectoredExceptionHandler` yang tervalidasi | x64 terimplementasi (M4); x86 frame-based SEH tervalidasi test `seh_probe_value` (M9.7) |
+| TLS initialization | Loader-owned: `LdrpHandleTlsData` pada entry ter-link ke loader list + `LdrpTlsList`, callback dijalankan eksplisit | Manual per-thread terimplementasi (M4); loader-owned sukses terimplementasi (M9.6, gate exact-build + fallback manual, dua jalur penempatan metadata). Rollback TLS loader-owned ditunda terpisah — `docs/M9-FUTURE-TASKS.md` |
 | Security cookie initialization | Regenerasi `__security_cookie` yang selaras dan tulis ke VA-nya; perbarui field LoadConfig | Terimplementasi (M4) |
-| Loader lock | Pegang `LdrpLoaderLock`/`RtlAcquireLoaderLock` selama tahap yang menyentuh loader state (imports/TLS/entry), lepas sebelum return | Belum — DllMain dijalankan tanpa memegang loader lock target |
-| Shift image | Geser seluruh citra termap (`base + shift`) dengan relokasi diterapkan terhadap base tergeser; berguna untuk menghindari tabrakan alamat | Belum |
-| Clean data directories | Nolkan/bersihkan entri data directory (import, reloc, debug, load config, TLS, …) pada citra termap setelah tahap terkait selesai | Belum — direktori dibiarkan utuh |
+| Loader lock | Pegang `LdrpLoaderLock`/`RtlAcquireLoaderLock` selama tahap yang menyentuh loader state (imports/TLS/entry), lepas sebelum return | Terimplementasi (M9.4): `LdrLockLoaderLock`/`LdrUnlockLoaderLock` dipegang sebelum Imports, dilepas di epilogue |
+| Shift image | Geser seluruh citra termap (`base + shift`) dengan relokasi diterapkan terhadap base tergeser; berguna untuk menghindari tabrakan alamat | Terimplementasi (M9.3): alokasi+copy dengan prefix `PAGE_NOACCESS` |
+| Clean data directories | Nolkan/bersihkan entri data directory (import, reloc, debug, load config, TLS, …) pada citra termap setelah tahap terkait selesai | Terimplementasi (M9.5): entri terpilih dinolkan, header page RO kembali |
 
 - Fitur yang mengubah citra setelah `DllMain` (shift image, clean data
   directories) harus berjalan setelah `Protect` dan tidak boleh merusak

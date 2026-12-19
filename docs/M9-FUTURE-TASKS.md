@@ -68,8 +68,16 @@ tersebut tidak hilang dan tidak diklaim selesai.
    - Release loader lock.
    - Laporkan NTSTATUS ke slot host-owned.
 3. **Ownership/lifetime**:
-   - Blok bantu entry+nama dimiliki hasil injeksi (base/size) sampai unlink
-     terverifikasi; timeout → leak terdokumentasi.
+   - Blok bantu entry+nama+state slot dimiliki hasil injeksi (base/size) sampai
+     unlink terverifikasi; timeout → leak terdokumentasi.
+   - Penempatan blok bantu sudah dua jalur (M9.6): pada `SectionView` blok
+     berada di alokasi RW terpisah, sedangkan pada `PrivateAllocation` blok
+     tertanam sebagai tail halaman setelah image di alokasi yang sama
+     (`remote_alloc_base + image_shift + round_up(SizeOfImage, 0x1000)`), dan
+     `remote_alloc_size` sudah mencakup tail tersebut. Saat rollback
+     diimplementasikan: jalur SectionView membebaskan aux terpisah sebelum
+     unmap view; jalur PrivateAllocation cukup meng-unlink lalu membebaskan
+     satu alokasi image+tail.
    - Tambah field `InjectionResult` (append-only) untuk base/size blok bantu
      dan status gate.
 4. **`release_image`**:

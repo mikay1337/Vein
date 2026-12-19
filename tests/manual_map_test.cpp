@@ -31,6 +31,21 @@ namespace
 
 int g_failures = 0;
 
+// Loader-owned TLS thread probe: a thread created after injection must get
+// the mapped image's TLS template through the target loader.
+struct TlsThreadProbe
+{
+  std::uint32_t (*fn)() = nullptr;
+  std::uint32_t value = 0;
+};
+
+DWORD WINAPI tls_thread_proc(LPVOID param)
+{
+  auto* probe = static_cast<TlsThreadProbe*>(param);
+  probe->value = probe->fn();
+  return 0;
+}
+
 void check(bool cond, const char* what)
 {
   if (cond)
@@ -295,10 +310,27 @@ void test_manual_map_same_arch(vein::Process& self)
     const auto fn = reinterpret_cast<FnU32>(base + tls_rva);
     check(fn() == 1, "TLS callback ran (tls_cb_ran == 1)");
   }
-  // NOTE: thread_local_value() is NOT called on the main thread here.
-  // ManualMap installs TLS only for the injection thread and clears the
-  // slot when the stub returns; main-thread slot for _tls_index stays NULL
-  // and calling it would deref NULL by design.
+  // TLS readback depends on which path the stub used:
+  //  * Manual path: TLS is injection-thread scoped and the slot is cleared
+  //    when the stub returns, so the main thread must NOT call
+  //    thread_local_value() (its _tls_index slot stays NULL by design).
+  //  * Loader-owned path: the loader allocated a real process TLS block, so a
+  //    thread created after injection must see the image TLS template.
+  const std::uint32_t thread_rva = resolve_export_rva(img.value(), "thread_local_value");
+  if (res.value().loader_tls_owned && thread_rva != 0)
+  {
+    TlsThreadProbe probe{};
+    probe.fn = reinterpret_cast<std::uint32_t (*)()>(base + thread_rva);
+    HANDLE thread = ::CreateThread(nullptr, 0, &tls_thread_proc, &probe, 0, nullptr);
+    check(thread != nullptr, "post-injection TLS probe thread created");
+    if (thread != nullptr)
+    {
+      check(::WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0, "post-injection TLS probe thread finished");
+      ::CloseHandle(thread);
+      check(probe.value == 0xABCDEF01u,
+            "new thread gets loader-owned TLS template (0xABCDEF01)");
+    }
+  }
 
   // M9 section mapping default for file-backed images.
   check(res.value().remote_alloc_kind == vein::RemoteAllocKind::SectionView,
@@ -343,12 +375,60 @@ void test_manual_map_same_arch(vein::Process& self)
   check(loader_lock_released(exe_dir() / "vein_fixture_native.dll"),
         "loader lock released after successful ManualMap");
 
-  // Rollback discipline: release the mapped image via the public helper.
-  check(vein::release_image(self, res.value()).success(), "release_image succeeds");
-  MEMORY_BASIC_INFORMATION after{};
-  const bool released = ::VirtualQuery(reinterpret_cast<void*>(base), &after, sizeof(after)) == 0 ||
-                        after.State == MEM_FREE;
-  check(released, "released section view is no longer mapped");
+  // M9.6 two-path placement: a SectionView cannot be extended, so loader
+  // metadata (when adopted) lives in a separate RW allocation.
+  if (res.value().loader_tls_owned)
+  {
+    check(res.value().remote_loader_aux_base != 0, "loader-owned TLS: aux block recorded");
+    check(res.value().remote_loader_aux_base != res.value().remote_alloc_base,
+          "SectionView keeps loader metadata in a separate allocation");
+    check(res.value().remote_loader_aux_size != 0, "SectionView aux block has a size");
+    MEMORY_BASIC_INFORMATION aux{};
+    if (::VirtualQuery(reinterpret_cast<void*>(res.value().remote_loader_aux_base), &aux, sizeof(aux)) != 0)
+    {
+      check(aux.Type == MEM_PRIVATE, "separate aux block is a private allocation");
+      check((aux.Protect & 0xFF) == PAGE_READWRITE, "separate aux block is PAGE_READWRITE");
+      check((aux.Protect & 0xFF) != PAGE_EXECUTE_READWRITE, "separate aux block is not RWX");
+    }
+    // Rollback deferred: loader lists reference the image and the aux block.
+    const auto rel = vein::release_image(self, res.value());
+    check(!rel.success(), "release_image refuses loader-owned TLS result");
+    if (!rel.success())
+      check(rel.error().code == vein::ErrorCode::Unsupported,
+            "release refusal is ErrorCode::Unsupported");
+    MEMORY_BASIC_INFORMATION still{};
+    const bool resident = ::VirtualQuery(reinterpret_cast<void*>(base), &still, sizeof(still)) != 0 &&
+                          still.State != MEM_FREE;
+    check(resident, "loader-owned image stays mapped (rollback deferred)");
+  }
+  else
+  {
+    check(res.value().remote_loader_aux_base == 0, "no loader metadata allocated without the gate");
+    // Rollback discipline: release the mapped image via the public helper.
+    check(vein::release_image(self, res.value()).success(), "release_image succeeds");
+    MEMORY_BASIC_INFORMATION after{};
+    const bool released = ::VirtualQuery(reinterpret_cast<void*>(base), &after, sizeof(after)) == 0 ||
+                          after.State == MEM_FREE;
+    check(released, "released section view is no longer mapped");
+  }
+}
+
+bool range_has_no_rwx(std::uintptr_t base, std::size_t size)
+{
+  std::uintptr_t addr = base;
+  const std::uintptr_t end = base + size;
+  MEMORY_BASIC_INFORMATION mbi{};
+  while (addr < end && ::VirtualQuery(reinterpret_cast<void*>(addr), &mbi, sizeof(mbi)) != 0)
+  {
+    const DWORD prot = mbi.Protect & 0xFF;
+    if (prot == PAGE_EXECUTE_READWRITE || prot == PAGE_EXECUTE_WRITECOPY)
+      return false;
+    const std::uintptr_t next = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    if (next <= addr)
+      break;
+    addr = next;
+  }
+  return true;
 }
 
 void test_manual_map_copy_fallback(vein::Process& self)
@@ -399,7 +479,35 @@ void test_manual_map_copy_fallback(vein::Process& self)
     const auto fn = reinterpret_cast<FnU32>(base + magic_rva);
     check(fn() == 0x4D414749u, "fallback magic_value() works");
   }
-  check(vein::release_image(self, res.value()).success(), "fallback release_image succeeds");
+  // PrivateAllocation two-path: loader metadata (when adopted) is embedded in
+  // the same region as the tail after the page-rounded image.
+  const std::uint64_t image_span = (img.value().size_of_image() + 0xFFFull) & ~0xFFFull;
+  if (res.value().loader_tls_owned)
+  {
+    const std::uintptr_t expected_aux = base + static_cast<std::uintptr_t>(image_span);
+    check(res.value().remote_loader_aux_base == expected_aux,
+          "fallback loader metadata is embedded in the allocation tail");
+    check(res.value().remote_loader_aux_size >= 0x200, "embedded loader metadata has a size");
+    check(res.value().remote_alloc_size == image_span + res.value().remote_loader_aux_size,
+          "fallback remote_alloc_size includes embedded loader metadata");
+    check(res.value().remote_alloc_base == base, "fallback remote_alloc_base unchanged");
+    // Tail page is writable (TlsIndex lives in the entry) and not executable.
+    MEMORY_BASIC_INFORMATION tail{};
+    if (::VirtualQuery(reinterpret_cast<void*>(expected_aux), &tail, sizeof(tail)) != 0)
+    {
+      check(tail.Type == MEM_PRIVATE, "embedded tail is part of the private allocation");
+      check((tail.Protect & 0xFF) == PAGE_READWRITE, "embedded tail is PAGE_READWRITE");
+    }
+    check(range_has_no_rwx(base, res.value().remote_alloc_size),
+          "fallback allocation has no RWX pages (including tail)");
+    const auto rel = vein::release_image(self, res.value());
+    check(!rel.success(), "fallback release_image refuses loader-owned TLS result");
+  }
+  else
+  {
+    check(res.value().remote_loader_aux_base == 0, "fallback: no metadata without the gate");
+    check(vein::release_image(self, res.value()).success(), "fallback release_image succeeds");
+  }
 }
 
 void test_manual_map_shift(vein::Process& self, std::uint32_t requested_shift, std::uint32_t expected_shift)
@@ -426,9 +534,30 @@ void test_manual_map_shift(vein::Process& self, std::uint32_t requested_shift, s
   check(res.value().remote_alloc_kind == vein::RemoteAllocKind::PrivateAllocation,
         "shifted image uses PrivateAllocation");
   check(image_base == alloc_base + expected_shift, "image_base == remote_alloc_base + shift");
+  // Page-rounded image span, plus the embedded loader-metadata tail when the
+  // exact-build gate matched (PrivateAllocation two-path placement).
+  const std::size_t image_span =
+      static_cast<std::size_t>((img.value().size_of_image() + 0xFFFull) & ~0xFFFull);
   const std::size_t total =
-      static_cast<std::size_t>(expected_shift) + static_cast<std::size_t>(img.value().size_of_image());
-  check(res.value().remote_alloc_size == total, "remote_alloc_size == shift + SizeOfImage");
+      static_cast<std::size_t>(expected_shift) + image_span +
+      (res.value().loader_tls_owned ? res.value().remote_loader_aux_size : 0);
+  check(res.value().remote_alloc_size == total, "remote_alloc_size == shift + image span (+ metadata)");
+  if (res.value().loader_tls_owned)
+  {
+    const std::uintptr_t expected_aux = alloc_base + static_cast<std::uintptr_t>(expected_shift) + image_span;
+    check(res.value().remote_loader_aux_base == expected_aux,
+          "shifted loader metadata is embedded in the allocation tail");
+    MEMORY_BASIC_INFORMATION tail{};
+    if (::VirtualQuery(reinterpret_cast<void*>(expected_aux), &tail, sizeof(tail)) != 0)
+    {
+      check(tail.Type == MEM_PRIVATE, "shifted embedded tail is part of the private allocation");
+      check((tail.Protect & 0xFF) == PAGE_READWRITE, "shifted embedded tail is PAGE_READWRITE");
+    }
+  }
+  else
+  {
+    check(res.value().remote_loader_aux_base == 0, "shifted: no metadata without the gate");
+  }
 
   const std::uint32_t magic_rva = resolve_export_rva(img.value(), "magic_value");
   const std::uint32_t self_rva = resolve_export_rva(img.value(), "self_addr_value");
@@ -467,11 +596,23 @@ void test_manual_map_shift(vein::Process& self, std::uint32_t requested_shift, s
   }
   check(!rwx, "shifted allocation has no RWX pages");
 
-  check(vein::release_image(self, res.value()).success(), "shifted release_image succeeds");
-  MEMORY_BASIC_INFORMATION after{};
-  const bool released = ::VirtualQuery(reinterpret_cast<void*>(alloc_base), &after, sizeof(after)) == 0 ||
-                        after.State == MEM_FREE;
-  check(released, "shifted allocation released");
+  if (res.value().loader_tls_owned)
+  {
+    const auto rel = vein::release_image(self, res.value());
+    check(!rel.success(), "shifted release_image refuses loader-owned TLS result");
+    MEMORY_BASIC_INFORMATION still{};
+    const bool resident = ::VirtualQuery(reinterpret_cast<void*>(alloc_base), &still, sizeof(still)) != 0 &&
+                          still.State != MEM_FREE;
+    check(resident, "shifted loader-owned image stays mapped (rollback deferred)");
+  }
+  else
+  {
+    check(vein::release_image(self, res.value()).success(), "shifted release_image succeeds");
+    MEMORY_BASIC_INFORMATION after{};
+    const bool released = ::VirtualQuery(reinterpret_cast<void*>(alloc_base), &after, sizeof(after)) == 0 ||
+                          after.State == MEM_FREE;
+    check(released, "shifted allocation released");
+  }
 }
 
 struct LoaderProbe
@@ -532,6 +673,35 @@ void test_manual_map_dllmain_false(vein::Process& self)
         "loader lock released after failed ManualMap");
 }
 
+// M9.6: DllMain FALSE with a TLS directory. When loader-owned TLS was adopted
+// before the failing DllMain, rollback is deferred, so the host must return an
+// explicit error that names the intentional leak, keep the loader lock free,
+// and not corrupt the target.
+void test_manual_map_dllmain_false_tls(vein::Process& self)
+{
+  std::printf("[manualmap] DllMain FALSE with TLS (loader-owned leak-safe error)\n");
+  const auto path = exe_dir() / "vein_fixture_fail_tls.dll";
+  auto img = vein::Image::load_file(path);
+  check(img.success(), "fail-tls fixture image loads");
+  if (!img)
+    return;
+  auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
+                          vein::ExecutionType::NtCreateThreadEx);
+  check(!res.success(), "ManualMap(FALSE DllMain + TLS) fails");
+  if (res)
+    return;
+  const auto& err = res.error();
+  std::printf("    error: %s (stage %u nt 0x%08X)\n", err.message.c_str(),
+              static_cast<unsigned>(err.stage), err.nt_status);
+  check(err.stage == vein::MapStage::DllMain, "failure stage == DllMain (TLS fixture)");
+  // The message must say the image/entry were intentionally left resident;
+  // that is the documented behaviour until rollback lands.
+  check(err.message.find("loader-owned TLS adopted") != std::string::npos,
+        "failure message names the intentional loader-owned TLS leak");
+  check(loader_lock_released(exe_dir() / "vein_fixture_native.dll"),
+        "loader lock released after failed TLS ManualMap");
+}
+
 void test_manual_map_seh(vein::Process& self)
 {
   std::printf("[manualmap] SEH probe fixture\n");
@@ -576,10 +746,22 @@ void test_manual_map_seh(vein::Process& self)
       const auto fn = reinterpret_cast<FnU32>(base + seh_rva);
       check(fn() == 0x5E4A5E4Au, "seh_probe_value() == 0x5E4A5E4A (mapped)");
     }
-    if (vein::release_image(self, res.value()).success())
+    // M9.6 two-path placement: only a result without loader-owned TLS may be
+    // released by this host (rollback for loader-owned TLS is deferred).
+    if (res.value().loader_tls_owned)
+    {
+      const auto rel = vein::release_image(self, res.value());
+      check(!rel.success() && rel.error().code == vein::ErrorCode::Unsupported,
+            "SEH mapped image release refused for loader-owned TLS");
+    }
+    else if (vein::release_image(self, res.value()).success())
+    {
       check(true, "mapped image released");
+    }
     else
+    {
       check(false, "mapped image release succeeds");
+    }
   }
 }
 
@@ -716,6 +898,8 @@ int main(int argc, char** argv)
     test_manual_map_same_arch(self.value());
   if (only == "mmf" || only.empty())
     test_manual_map_dllmain_false(self.value());
+  if (only == "mmft" || only.empty())
+    test_manual_map_dllmain_false_tls(self.value());
   if (only == "fallback" || only.empty())
     test_manual_map_copy_fallback(self.value());
   if (only == "shift" || only.empty())

@@ -84,6 +84,23 @@ struct InjectionResult
   // path/slot buffers). `image_base_or_module` may be remote_alloc_base +
   // image_shift for shifted images.
   RemoteAllocKind remote_alloc_kind{RemoteAllocKind::PrivateAllocation};
+  // Appended in M9.6: true when ManualMap installed TLS through the target
+  // loader (fabricated LDR entry linked into PEB->Ldr + gated
+  // LdrpHandleTlsData). The image and the loader-entry metadata block are
+  // then referenced by the target loader lists; `release_image` refuses such
+  // results until loader-owned TLS rollback exists (docs/M9-FUTURE-TASKS.md).
+  //
+  // Two-path placement of that metadata block (entry + state slot + module
+  // basename; page-rounded, at least 0x200 bytes):
+  //   * SectionView: separate RW allocation, reported in
+  //     `remote_loader_aux_base` / `remote_loader_aux_size`.
+  //   * PrivateAllocation: embedded tail of the image allocation at
+  //     `remote_alloc_base + image_shift + round_up(SizeOfImage, 0x1000)`,
+  //     with `remote_alloc_size` including the tail; the reported aux base
+  //     points inside `remote_alloc_base` and is not freed separately.
+  bool loader_tls_owned{false};
+  std::uintptr_t remote_loader_aux_base{0};
+  std::size_t remote_loader_aux_size{0};
 };
 
 // Releases the ManualMap image described by `result` (NtUnmapViewOfSection

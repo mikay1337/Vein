@@ -50,6 +50,24 @@ struct TraitsX86
   static constexpr std::uint32_t ldr_entry_base_dll_name_buffer_offset = 0x28;  // link-relative Buffer
   static constexpr std::uint32_t ldr_entry_dll_base_offset = 0x10;  // link-relative
 
+  // Fabricated loader entry (M9.6): full LDR_DATA_TABLE_ENTRY32 layout,
+  // entry-relative. A PEB->Ldr list head points at the link field INSIDE the
+  // entry, hence the separate entry-relative link offsets below.
+  static constexpr std::uint32_t ldr_in_load_order_offset = 0x0C;   // PEB_LDR_DATA
+  static constexpr std::uint32_t ldr_in_init_order_offset = 0x1C;   // PEB_LDR_DATA
+  static constexpr std::uint32_t ldr_entry_in_load_order_link = 0x00;  // entry-relative
+  static constexpr std::uint32_t ldr_entry_in_memory_order_link = 0x08;  // entry-relative
+  static constexpr std::uint32_t ldr_entry_in_init_order_link = 0x10;  // entry-relative
+  static constexpr std::uint32_t ldr_entry_dll_base = 0x18;       // entry-relative
+  static constexpr std::uint32_t ldr_entry_entry_point = 0x1C;    // entry-relative
+  static constexpr std::uint32_t ldr_entry_size_of_image = 0x20;  // entry-relative
+  static constexpr std::uint32_t ldr_entry_full_dll_name = 0x24;  // entry-relative UNICODE_STRING
+  static constexpr std::uint32_t ldr_entry_flags = 0x34;          // entry-relative
+  static constexpr std::uint32_t ldr_entry_obsolete_load_count = 0x38;  // entry-relative
+  static constexpr std::uint32_t ldr_entry_tls_index = 0x3A;      // entry-relative
+  static constexpr std::uint32_t ldr_entry_load_reason = 0x94;    // entry-relative
+  static constexpr std::uint32_t ldr_entry_size = 0xB8;           // sizeof(LDR_DATA_TABLE_ENTRY32)
+
   using Ptr = std::uint32_t;
 
   // x86 register helpers. asmjit 1.25 has no gpz(); pointer-size registers
@@ -103,6 +121,23 @@ struct TraitsX64
   static constexpr std::uint32_t ldr_entry_base_dll_name_offset = 0x48;  // link-relative Length
   static constexpr std::uint32_t ldr_entry_base_dll_name_buffer_offset = 0x50;  // link-relative Buffer
   static constexpr std::uint32_t ldr_entry_dll_base_offset = 0x20;  // link-relative
+
+  // Fabricated loader entry (M9.6): full LDR_DATA_TABLE_ENTRY64 layout,
+  // entry-relative (verified against live entries on this Windows build).
+  static constexpr std::uint32_t ldr_in_load_order_offset = 0x10;   // PEB_LDR_DATA
+  static constexpr std::uint32_t ldr_in_init_order_offset = 0x30;   // PEB_LDR_DATA
+  static constexpr std::uint32_t ldr_entry_in_load_order_link = 0x00;  // entry-relative
+  static constexpr std::uint32_t ldr_entry_in_memory_order_link = 0x10;  // entry-relative
+  static constexpr std::uint32_t ldr_entry_in_init_order_link = 0x20;  // entry-relative
+  static constexpr std::uint32_t ldr_entry_dll_base = 0x30;       // entry-relative
+  static constexpr std::uint32_t ldr_entry_entry_point = 0x38;    // entry-relative
+  static constexpr std::uint32_t ldr_entry_size_of_image = 0x40;  // entry-relative
+  static constexpr std::uint32_t ldr_entry_full_dll_name = 0x48;  // entry-relative UNICODE_STRING
+  static constexpr std::uint32_t ldr_entry_flags = 0x68;          // entry-relative
+  static constexpr std::uint32_t ldr_entry_obsolete_load_count = 0x6C;  // entry-relative
+  static constexpr std::uint32_t ldr_entry_tls_index = 0x6E;      // entry-relative
+  static constexpr std::uint32_t ldr_entry_load_reason = 0x10C;   // entry-relative
+  static constexpr std::uint32_t ldr_entry_size = 0x138;          // sizeof(LDR_DATA_TABLE_ENTRY64)
 
   using Ptr = std::uint64_t;
 

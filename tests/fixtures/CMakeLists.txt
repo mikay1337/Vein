@@ -27,6 +27,15 @@ target_compile_options(vein_fixture_fail_native PRIVATE /GS)
 set_target_properties(vein_fixture_fail_native PROPERTIES OUTPUT_NAME "vein_fixture_fail"
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>")
 
+# M9.6 fixture: DllMain FALSE + TLS directory (loader-owned TLS adopted before
+# the failing DllMain; rollback deferred -> explicit leak-safe error).
+add_library(vein_fixture_fail_tls_native SHARED ${CMAKE_CURRENT_SOURCE_DIR}/fixture_fail_tls_dll.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/fixture_fail_tls.def)
+target_compile_definitions(vein_fixture_fail_tls_native PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_compile_options(vein_fixture_fail_tls_native PRIVATE /GS)
+set_target_properties(vein_fixture_fail_tls_native PROPERTIES OUTPUT_NAME "vein_fixture_fail_tls"
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>")
+
 # Cross-arch fixture: build the same sources with the opposite platform via
 # an explicit cmake configure+build custom command (ExternalProject inherits
 # the parent generator platform, so it cannot be used here).
@@ -34,9 +43,10 @@ set(_cross_dir "${CMAKE_CURRENT_BINARY_DIR}/cross_${_cross_tag}")
 set(_cross_cmake_cache "${_cross_dir}/CMakeCache.txt")
 set(_cross_dll "${_cross_dir}/Release/vein_fixture_${_cross_tag}.dll")
 set(_cross_fail_dll "${_cross_dir}/Release/vein_fixture_fail_${_cross_tag}.dll")
+set(_cross_fail_tls_dll "${_cross_dir}/Release/vein_fixture_fail_tls_${_cross_tag}.dll")
 
 add_custom_command(
-  OUTPUT "${_cross_dll}" "${_cross_fail_dll}"
+  OUTPUT "${_cross_dll}" "${_cross_fail_dll}" "${_cross_fail_tls_dll}"
   COMMAND ${CMAKE_COMMAND} -E make_directory "${_cross_dir}"
   COMMAND ${CMAKE_COMMAND} -S "${CMAKE_CURRENT_SOURCE_DIR}/cross" -B "${_cross_dir}"
           -A ${_cross_arch}
@@ -45,18 +55,23 @@ add_custom_command(
           "-DFIXTURE_FAIL_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixture_fail_dll.cpp"
           "-DFIXTURE_DEF=${CMAKE_CURRENT_SOURCE_DIR}/fixture.def"
           "-DFIXTURE_FAIL_DEF=${CMAKE_CURRENT_SOURCE_DIR}/fixture_fail.def"
+          "-DFIXTURE_FAIL_TLS_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixture_fail_tls_dll.cpp"
+          "-DFIXTURE_FAIL_TLS_DEF=${CMAKE_CURRENT_SOURCE_DIR}/fixture_fail_tls.def"
   COMMAND ${CMAKE_COMMAND} --build "${_cross_dir}" --config Release
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_cross_dll}" "${CMAKE_BINARY_DIR}/Release/vein_fixture_${_cross_tag}.dll"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_cross_fail_dll}" "${CMAKE_BINARY_DIR}/Release/vein_fixture_fail_${_cross_tag}.dll"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_cross_fail_tls_dll}" "${CMAKE_BINARY_DIR}/Release/vein_fixture_fail_tls_${_cross_tag}.dll"
   DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/cross/CMakeLists.txt
           ${CMAKE_CURRENT_SOURCE_DIR}/fixture_dll.cpp
           ${CMAKE_CURRENT_SOURCE_DIR}/fixture_fail_dll.cpp
+          ${CMAKE_CURRENT_SOURCE_DIR}/fixture_fail_tls_dll.cpp
   COMMENT "Building cross-arch (${_cross_arch}) fixture DLLs"
   VERBATIM)
 
-add_custom_target(vein_fixture_cross DEPENDS "${_cross_dll}" "${_cross_fail_dll}")
+add_custom_target(vein_fixture_cross DEPENDS "${_cross_dll}" "${_cross_fail_dll}" "${_cross_fail_tls_dll}")
 
-add_dependencies(vein_manual_map_test vein_fixture_native vein_fixture_fail_native vein_fixture_cross)
+add_dependencies(vein_manual_map_test vein_fixture_native vein_fixture_fail_native
+  vein_fixture_fail_tls_native vein_fixture_cross)
 if(TARGET vein_hardening_test)
   add_dependencies(vein_hardening_test vein_fixture_native)
 endif()

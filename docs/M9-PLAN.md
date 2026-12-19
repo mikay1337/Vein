@@ -224,7 +224,12 @@ Rekomendasi awal (bisa diubah sebelum implementasi dimulai):
 
 - Gate per-build: baca identitas ntdll target (TimeDateStamp, SizeOfImage,
   machine) dan cocokkan dengan tabel exact-build; validasi prologue byte
-  sebelum memanggil. Tidak pernah menebak RVA.
+  sebelum memanggil. Tidak pernah menebak RVA. Catatan implementasi M9.6:
+  ntdll x86 dimulai dengan `push imm32` yang immediate-nya di-relocate saat
+  load (on-disk != in-memory), jadi gate x86 memvalidasi 4 byte pertama
+  (`6a 70 ...`/`6a 68 ...`) saja; x64 memvalidasi 8 byte penuh (RIP-relative,
+  stabil di memori). Tabel build memakai TimeDateStamp ntdll **yang dimuat**
+  di memori (bisa berbeda dari file di disk karena hotpatch).
   Fakta x64 yang sudah terverifikasi di lingkungan ini: ntdll TimeDateStamp
   `0xA2B84216`, SizeOfImage `0x26C000`, `LdrpHandleTlsData` RVA `0x64070`
   (argumen tunggal `rcx`), `LdrpTlsList` RVA `0x1D1938`; fungsi menulis
