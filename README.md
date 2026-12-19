@@ -343,4 +343,6 @@ everywhere until the per-build resolver lands.
 Not part of the stable API: `vein::codegen` (asmjit module system,
 in-target PEB/export resolver, ManualMap shellcode), `vein::remote`
 (deployment/execution engine), `vein::nt` (dynamic ntdll resolver). See
-`docs/PRD.md` for the design and milestone notes (M0–M6).
+`docs/PRD.md` for the design and milestone notes (M0–M6); deferred work
+lives in `docs/M8-NOTES.md`, `docs/M9-PLAN.md`, and `docs/M9-FUTURE-TASKS.md`
+(loader-owned TLS rollback).

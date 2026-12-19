@@ -333,7 +333,7 @@ berlebih.
 | Imports | Normal + delay import via resolver target; tangani ordinal; validasi batas IAT | Terimplementasi (M4) |
 | Delayed imports | Normalisasi descriptor VA-based → RVA-based host-side, lalu walk in-target | Terimplementasi (M4) |
 | SEH support | x64: `RtlAddFunctionTable`; x86: registrasi frame-based SEH/`RtlAddVectoredExceptionHandler` yang tervalidasi | x64 terimplementasi (M4); x86 konservatif (no-op) — dukungan penuh direncanakan |
-| TLS initialization | Loader-owned: `LdrpHandleTlsData` pada entry ter-link ke loader list + `LdrpTlsList`, callback dijalankan eksplisit | Manual per-thread terimplementasi (M4); loader-owned ditunda (butuh entry ter-link, RVA exact-build di-gate TimeDateStamp, callback tidak dijalankan loader) |
+| TLS initialization | Loader-owned: `LdrpHandleTlsData` pada entry ter-link ke loader list + `LdrpTlsList`, callback dijalankan eksplisit | Manual per-thread terimplementasi (M4); loader-owned ditunda (butuh entry ter-link, RVA exact-build di-gate TimeDateStamp, callback tidak dijalankan loader). Rollback TLS loader-owned ditunda terpisah — `docs/M9-FUTURE-TASKS.md` |
 | Security cookie initialization | Regenerasi `__security_cookie` yang selaras dan tulis ke VA-nya; perbarui field LoadConfig | Terimplementasi (M4) |
 | Loader lock | Pegang `LdrpLoaderLock`/`RtlAcquireLoaderLock` selama tahap yang menyentuh loader state (imports/TLS/entry), lepas sebelum return | Belum — DllMain dijalankan tanpa memegang loader lock target |
 | Shift image | Geser seluruh citra termap (`base + shift`) dengan relokasi diterapkan terhadap base tergeser; berguna untuk menghindari tabrakan alamat | Belum |
@@ -489,6 +489,7 @@ Keputusan kunci:
 | API internal ntdll (`LdrpLoadDll`, `LdrpLoadDllInternal`, `LdrpHandleTlsData`) berubah antar build Windows | RVA/signature salah → crash target | Gate TimeDateStamp ntdll target + validasi prologue; fallback manual/error eksplisit; tidak pernah menebak alamat |
 | Metode eksekusi non-thread (`SetWindowsHookEx`, `KernelCallback`, `FakeVEH`) bergantung GUI-thread / undocumented callback / exception terpicu | Hang, proses target mati, atau stub UAF | Prasyarat terverifikasi sebelum trigger; timeout + quarantine (tidak free) pada keraguan; uji terisolasi per metode |
 | Clean data directories / shift image menyentuh citra setelah DllMain | Merusak IAT/tabel exception yang sudah terdaftar | Jalankan setelah Protect; jangan sentuh direktori yang masih direferensikan runtime; verifikasi fixture |
+| Rollback TLS loader-owned setelah `LdrpHandleTlsData` berhasil | Dangling pointer di `PEB->Ldr`/`LdrpTlsList` atau double-free | Ditunda sebagai tugas lanjutan (`docs/M9-FUTURE-TASKS.md`); sementara hasil loader-owned tidak boleh di-release dan kegagalan pasca-TLS me-leak eksplisit |
 
 ---
 

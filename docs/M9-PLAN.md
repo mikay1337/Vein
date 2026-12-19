@@ -246,6 +246,11 @@ Rekomendasi awal (bisa diubah sebelum implementasi dimulai):
   harus dirancang agar tidak meninggalkan pointer dangling di list target.
   Fallback bila build tak dikenal atau entry gagal: manual TLS existing
   (dengan catatan keterbatasan), atau error tahap `Tls` yang eksplisit.
+  **Rollback TLS loader-owned DITUNDA** (keputusan pemilik proyek,
+  2026-12-19): M9.6 hanya mengimplementasikan jalur sukses; kegagalan setelah
+  TLS dimiliki loader me-leak entry/image secara sengaja dan melaporkan error
+  eksplisit. `release_image` menolak hasil loader-owned sampai tugas lanjutan
+  selesai. Spesifikasi lengkap ada di `docs/M9-FUTURE-TASKS.md`.
 - Test: fixture `__declspec(thread)` — thread injeksi melihat nilai callback
   (`0x11223344`), thread baru yang dibuat setelah injeksi melihat template
   default (`0xABCDEF01`), callback berjalan sekali; tidak ada double-free
@@ -295,7 +300,8 @@ residu RWX, tidak ada handle leak; commit di `dev`.
    nol + IAT/export/exception/TLS tetap jalan.
 7. **M9.6 — TLS loader-owned:** fabricated loader entry + gate build + link
    `LdrpTlsList` + `LdrpHandleTlsData` + callback; fallback manual; test
-   thread baru.
+   thread baru. Rollback TLS loader-owned ditunda ke
+   `docs/M9-FUTURE-TASKS.md`.
 8. **M9.7 — SEH x86:** mekanisme sesuai spike + fixture test x86.
 9. **M9.8 — Hardening & dokumentasi:** stress dengan fitur aktif, failure
    path (DllMain FALSE + rollback loader entry/TLS/dir), cross-bitness,
@@ -317,7 +323,9 @@ residu RWX, tidak ada handle leak; commit di `dev`.
   wajib tabel build exact x64+x86, validasi prologue, fallback/error eksplisit.
 - **Lifetime loader entry**: unlink/rollback saat DllMain FALSE, release
   helper, dan timeout leak; jangan tinggalkan list target menunjuk memory
-  yang sudah di-free.
+  yang sudah di-free. Sementara ini rollback TLS ditunda: hasil loader-owned
+  tidak boleh di-release dan kegagalan pasca-TLS me-leak secara eksplisit
+  (lihat `docs/M9-FUTURE-TASKS.md`).
 - **Loader lock saat timeout**: lock bisa tertahan oleh thread target yang
   timeout; dokumentasikan dengan jelas.
 - **SEH x86**: hasil bergantung perilaku SafeSEH/module lookup Windows target;
