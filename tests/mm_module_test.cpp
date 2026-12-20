@@ -14,6 +14,7 @@
 
 #include <Windows.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -214,7 +215,6 @@ void fill_request(StageRequest<Traits>& state, const MappedFixture& mapped, cons
   req.image_base = static_cast<Ptr>(reinterpret_cast<std::uintptr_t>(mapped.base));
   req.image_size = image.size_of_image();
   req.import_rva = image.directory(1).rva;
-  req.import_size = image.directory(1).size;
   req.delay_rva = image.directory(13).rva;
   req.delay_size = image.directory(13).size;
   req.exception_rva = image.directory(3).rva;
@@ -227,6 +227,118 @@ void fill_request(StageRequest<Traits>& state, const MappedFixture& mapped, cons
   req.dllmain_result = static_cast<Ptr>(reinterpret_cast<std::uintptr_t>(&state.dllmain_result));
   req.status_slot = static_cast<Ptr>(reinterpret_cast<std::uintptr_t>(&state.status));
   req.option_bits = option_bits;
+}
+
+// Current thread's TEB ThreadLocalStoragePointer array (the pointer itself).
+template <class Traits>
+auto tls_slot_array() -> void**
+{
+#if defined(_M_X64)
+  auto* teb = reinterpret_cast<std::uint8_t*>(__readgsqword(0x30));
+#else
+  auto* teb = reinterpret_cast<std::uint8_t*>(__readfsdword(0x18));
+#endif
+  return *reinterpret_cast<void***>(teb + Traits::teb_tls_pointer_offset);
+}
+
+template <class Traits>
+auto set_tls_slot_array(void** array) -> void
+{
+#if defined(_M_X64)
+  auto* teb = reinterpret_cast<std::uint8_t*>(__readgsqword(0x30));
+#else
+  auto* teb = reinterpret_cast<std::uint8_t*>(__readfsdword(0x18));
+#endif
+  *reinterpret_cast<void***>(teb + Traits::teb_tls_pointer_offset) = array;
+}
+
+// Busy blocks of the process heap: the P1-1 contract is that a failed manual
+// TLS install leaves the heap exactly as it was (no leaked block).
+struct HeapUsage
+{
+  std::size_t blocks{0};
+  std::size_t bytes{0};
+};
+
+auto heap_usage() -> HeapUsage
+{
+  HeapUsage usage{};
+  const HANDLE heap = ::GetProcessHeap();
+  if (heap == nullptr || !::HeapLock(heap))
+    return usage;
+  PROCESS_HEAP_ENTRY entry{};
+  while (::HeapWalk(heap, &entry))
+  {
+    if ((entry.wFlags & PROCESS_HEAP_ENTRY_BUSY) != 0)
+    {
+      ++usage.blocks;
+      usage.bytes += entry.cbData;
+    }
+  }
+  ::HeapUnlock(heap);
+  return usage;
+}
+
+// C1 (P0-2): rewrite the mapped TLS directory's raw-data size and
+// SizeOfZeroFill. The manual path copies only the raw template, so the
+// zero-fill part must come from the allocation; with HeapAlloc flags 0 it holds
+// whatever the heap last stored.
+template <class Traits>
+void force_tls_zero_fill(void* base, const vein::Image& image, std::size_t template_bytes,
+                         std::size_t zero_fill_bytes)
+{
+  auto* dir = static_cast<std::uint8_t*>(base) + image.directory(9).rva;
+  if constexpr (Traits::is_x64)
+  {
+    *reinterpret_cast<std::uint64_t*>(dir + 0x08) =
+        *reinterpret_cast<std::uint64_t*>(dir + 0x00) + template_bytes;
+    *reinterpret_cast<std::uint32_t*>(dir + 0x20) =
+        static_cast<std::uint32_t>(zero_fill_bytes);
+  }
+  else
+  {
+    *reinterpret_cast<std::uint32_t*>(dir + 0x04) =
+        *reinterpret_cast<std::uint32_t*>(dir + 0x00) +
+        static_cast<std::uint32_t>(template_bytes);
+    *reinterpret_cast<std::uint32_t*>(dir + 0x10) =
+        static_cast<std::uint32_t>(zero_fill_bytes);
+  }
+}
+
+template <class Traits>
+auto tls_zero_fill_size(void* base, const vein::Image& image) -> std::uint32_t
+{
+  auto* dir = static_cast<std::uint8_t*>(base) + image.directory(9).rva;
+  return *reinterpret_cast<const std::uint32_t*>(dir + (Traits::is_x64 ? 0x20 : 0x10));
+}
+
+template <class Traits>
+auto tls_template_size(void* base, const vein::Image& image) -> std::size_t
+{
+  auto* dir = static_cast<std::uint8_t*>(base) + image.directory(9).rva;
+  if constexpr (Traits::is_x64)
+    return static_cast<std::size_t>(*reinterpret_cast<std::uint64_t*>(dir + 0x08) -
+                                    *reinterpret_cast<std::uint64_t*>(dir + 0x00));
+  else
+    return static_cast<std::size_t>(*reinterpret_cast<std::uint32_t*>(dir + 0x04) -
+                                    *reinterpret_cast<std::uint32_t*>(dir + 0x00));
+}
+
+// Dirty the front-end heap with a recognisable pattern in the size class the
+// TLS block uses, so a missing zero-fill cannot pass by accident on fresh heap.
+void dirty_heap(std::size_t bytes)
+{
+  const HANDLE heap = ::GetProcessHeap();
+  if (heap == nullptr)
+    return;
+  for (int i = 0; i < 8; ++i)
+  {
+    auto* p = static_cast<std::uint8_t*>(::HeapAlloc(heap, 0, bytes));
+    if (p == nullptr)
+      return;
+    std::memset(p, 0xCD, bytes);
+    ::HeapFree(heap, 0, p);
+  }
 }
 
 }  // namespace
@@ -387,6 +499,130 @@ int main()
       {
         std::printf("  status=0x%08X stage=%u\n", state.status, state.context.stage());
       }
+    }
+  }
+
+  // ---- TLS zero-fill (C1 / P0-2) ----------------------------------------
+  // MSVC stores a zero-initialised __declspec(thread) slot inside the raw
+  // template, so the fixture alone has SizeOfZeroFill == 0. The test moves the
+  // WHOLE template into SizeOfZeroFill (raw size 0, zero-fill = template size),
+  // dirties the heap with the same size class, and then requires the slot to
+  // read 0. With HeapAlloc flags 0 the block is heap garbage.
+  {
+    std::printf("Tls (manual fallback, SizeOfZeroFill)\n");
+    auto code = build_stages<Traits, vein::codegen::MmTlsModule<Traits>>();
+    auto fn = reinterpret_cast<StageFn>(code.addr_of("ManualMap::Tls"));
+    MappedFixture mapped(image);
+    if (code.mem == nullptr || fn == nullptr || !mapped.base)
+    {
+      check(false, "tls stage available");
+      ++g_failures;
+    }
+    else
+    {
+      const auto templ = tls_template_size<Traits>(mapped.base, image);
+      check(templ >= 0x14, "template size known");
+      // Raw template 0, everything in SizeOfZeroFill: the manual path copies 0
+      // bytes, so the whole block comes from the allocation.
+      force_tls_zero_fill<Traits>(mapped.base, image, 0, templ);
+      check(tls_zero_fill_size<Traits>(mapped.base, image) == templ, "SizeOfZeroFill forced");
+      check(tls_template_size<Traits>(mapped.base, image) == 0, "raw template emptied");
+      dirty_heap(templ);
+
+      StageRequest<Traits> state{};
+      fill_request(state, mapped, image, 0);
+      const auto result = fn(&state.req);
+      check(result != 0, "manual TLS installed with zero-fill");
+      if (result != 0)
+      {
+        check(state.req.tls_block != 0, "block published with zero-fill");
+        auto** array = tls_slot_array<Traits>();
+        const auto idx = static_cast<std::size_t>(state.req.tls_index);
+        auto* block = array != nullptr ? static_cast<std::uint8_t*>(array[idx]) : nullptr;
+        check(block != nullptr, "block installed in TEB");
+        if (block != nullptr)
+        {
+          // The fixture's TLS callback writes 0x11223344 into its initialised
+          // sibling; that word is the only non-zero part of the block (the TLS
+          // template layout differs between x64 and x86, so locate it).
+          const std::uint32_t kInitMarker = 0x11223344u;
+          std::size_t marker = templ;
+          for (std::size_t i = 0; i + 4 <= templ; ++i)
+          {
+            if (*reinterpret_cast<const std::uint32_t*>(block + i) == kInitMarker)
+            {
+              marker = i;
+              break;
+            }
+          }
+          bool zero_filled = true;
+          for (std::size_t i = 0; i < templ; ++i)
+          {
+            if (i >= marker && i < marker + 4)
+              continue;
+            zero_filled = zero_filled && block[i] == 0u;
+          }
+          check(zero_filled, "zero-fill region reads 0");
+        }
+        // Read through the mapped image's own TLS index: zero only if the
+        // block was zero-initialised.
+        using FnSlot = std::uint32_t(__stdcall*)();
+        auto read = reinterpret_cast<FnSlot>(mapped_export(mapped.base, "tls_zero_value"));
+        check(read != nullptr && read() == 0u, "zero-initialised TLS slot reads 0");
+        // Release through the real cleanup stage.
+        auto cleanup_code = build_stages<Traits, vein::codegen::MmTlsCleanupModule<Traits>>();
+        auto cleanup = reinterpret_cast<StageFn>(cleanup_code.addr_of("ManualMap::TlsCleanup"));
+        check(cleanup != nullptr, "cleanup stage emitted");
+        if (cleanup != nullptr)
+          (void)cleanup(&state.req);
+        check(state.req.tls_block == 0, "zero-fill block released");
+      }
+      else
+      {
+        std::printf("  status=0x%08X stage=%u\n", state.status, state.context.stage());
+      }
+    }
+  }
+
+  // ---- TLS slot exhaustion (C1 / P1-1) ----------------------------------
+  // Force the manual path with a completely full TEB slot array: the block was
+  // already allocated by then, so the failed install must free it instead of
+  // leaking it (the request never publishes it).
+  {
+    std::printf("Tls (manual fallback, slot exhaustion)\n");
+    auto code = build_stages<Traits, vein::codegen::MmTlsModule<Traits>>();
+    auto fn = reinterpret_cast<StageFn>(code.addr_of("ManualMap::Tls"));
+    MappedFixture mapped(image);
+    if (code.mem == nullptr || fn == nullptr || !mapped.base)
+    {
+      check(false, "tls stage available");
+      ++g_failures;
+    }
+    else
+    {
+      auto** saved = tls_slot_array<Traits>();
+      void* full_sentinel[64]{};
+      for (auto& slot : full_sentinel)
+        slot = reinterpret_cast<void*>(static_cast<std::uintptr_t>(0x1));
+      set_tls_slot_array<Traits>(full_sentinel);
+
+      const auto before = heap_usage();
+      StageRequest<Traits> state{};
+      fill_request(state, mapped, image, 0);
+      const auto result = fn(&state.req);
+      const auto after = heap_usage();
+
+      set_tls_slot_array<Traits>(saved);
+
+      check(result == 0, "install fails when all slots are busy");
+      check(state.status == 0xC0000184u, "STATUS_DLL_INIT_FAILED recorded");
+      check(state.req.tls_block == 0, "nothing published on the failing path");
+      check(after.blocks == before.blocks, "no block left allocated on failure");
+      check(after.bytes <= before.bytes, "no heap bytes leaked on failure");
+      // Sanity: the full array is untouched.
+      check(full_sentinel[0] == reinterpret_cast<void*>(static_cast<std::uintptr_t>(0x1)) &&
+                full_sentinel[63] == reinterpret_cast<void*>(static_cast<std::uintptr_t>(0x1)),
+            "slot array untouched");
     }
   }
 

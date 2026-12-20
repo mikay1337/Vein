@@ -11,7 +11,8 @@
 // (base, DLL_PROCESS_ATTACH, nullptr).
 //
 // Fallback (gate mismatch / handler failure): manual current-thread setup:
-// HeapAlloc(template + zero-fill), copy template, write the TLS index into
+// HeapAlloc(template + SizeOfZeroFill, HEAP_ZERO_MEMORY), copy the template,
+// write the TLS index into
 // *AddressOfIndex, install the block in TEB.ThreadLocalStoragePointer[idx]
 // (first free of the first 64 slots), run each non-null callback.
 //
@@ -30,6 +31,11 @@
 
 namespace vein::codegen
 {
+
+// HeapAlloc flag: zero the whole allocation. The manual path copies only the
+// raw template, so the SizeOfZeroFill tail exists only when the allocator
+// zeroes it (P0-2).
+inline constexpr std::int32_t kHeapZeroMemory = 0x00000008;
 
 template <class Traits>
 struct MmTlsModule
@@ -54,6 +60,8 @@ struct MmTlsModule
                                         mm::cstr_bytes("GetProcessHeap").size());
     auto l_heapalloc_name = cc.embed_data(mm::cstr_bytes("HeapAlloc").data(),
                                           mm::cstr_bytes("HeapAlloc").size());
+    auto l_heapfree_name = cc.embed_data(mm::cstr_bytes("HeapFree").data(),
+                                         mm::cstr_bytes("HeapFree").size());
 
     if constexpr (Traits::is_x64)
     {
@@ -185,7 +193,9 @@ struct MmTlsModule
       auto have_block = a.new_label();
       a.test(x86::rax, x86::rax);
       a.je(have_block);
-      // heap = GetProcessHeap(); block = HeapAlloc(heap, 0, total)
+      // heap = GetProcessHeap(); block = HeapAlloc(heap, HEAP_ZERO_MEMORY, total)
+      // HEAP_ZERO_MEMORY is required: only `templ` bytes are copied below, so
+      // the SizeOfZeroFill tail must come from the allocator (P0-2).
       frame.resolve_export(l_kernel_wide, l_getheap_name);
       a.test(x86::rax, x86::rax);
       a.je(tls_fail);
@@ -197,7 +207,7 @@ struct MmTlsModule
       a.je(tls_fail);
       a.mov(x86::r11, x86::rax);
       a.mov(x86::rcx, x86::qword_ptr(x86::rbp, -0x78));
-      a.xor_(x86::edx, x86::edx);
+      a.mov(x86::edx, asmjit::Imm(kHeapZeroMemory));
       a.mov(x86::r8, x86::qword_ptr(x86::rbp, -0x1B8));
       frame.call_plain(x86::r11);
       a.test(x86::rax, x86::rax);
@@ -234,6 +244,24 @@ struct MmTlsModule
       a.inc(x86::qword_ptr(x86::rbp, -0x70));
       a.jmp(slot_loop);
       a.bind(slot_fail);
+      // P1-1: the block is allocated already but never published (the publish
+      // block sits after tls_done), so release it here instead of leaking it.
+      // api_tmp [rbp-0x78] is dead on this path and parks the HeapFree pointer
+      // across the GetProcessHeap resolve.
+      frame.resolve_export(l_kernel_wide, l_heapfree_name);
+      a.test(x86::rax, x86::rax);
+      a.je(tls_fail);
+      a.mov(x86::qword_ptr(x86::rbp, -0x78), x86::rax);
+      frame.resolve_export(l_kernel_wide, l_getheap_name);
+      a.test(x86::rax, x86::rax);
+      a.je(tls_fail);
+      frame.call_plain(x86::rax);  // rax = GetProcessHeap()
+      a.mov(x86::rcx, x86::rax);
+      a.xor_(x86::edx, x86::edx);
+      a.mov(x86::r8, x86::qword_ptr(x86::rbp, -0x90));  // block
+      a.mov(x86::r11, x86::qword_ptr(x86::rbp, -0x78));
+      frame.call_plain(x86::r11);  // HeapFree(heap, 0, block)
+      a.mov(x86::qword_ptr(x86::rbp, -0x90), asmjit::Imm(0));
       a.jmp(tls_fail);
       a.bind(slot_found);
       // *AddressOfIndex = idx ; TlsSlots[idx] = block
@@ -422,7 +450,9 @@ struct MmTlsModule
       auto have_block = a.new_label();
       a.test(x86::eax, x86::eax);
       a.je(have_block);
-      // heap = GetProcessHeap(); block = HeapAlloc(heap, 0, total)
+      // heap = GetProcessHeap(); block = HeapAlloc(heap, HEAP_ZERO_MEMORY, total)
+      // HEAP_ZERO_MEMORY is required: only `templ` bytes are copied below, so
+      // the SizeOfZeroFill tail must come from the allocator (P0-2).
       frame.resolve_export(l_kernel_wide, l_getheap_name);
       a.test(x86::eax, x86::eax);
       a.je(tls_fail);
@@ -434,7 +464,7 @@ struct MmTlsModule
       a.je(tls_fail);
       a.mov(x86::esi, x86::eax);
       a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x2C));  // heap
-      a.mov(x86::ecx, asmjit::Imm(0));                   // flags
+      a.mov(x86::ecx, asmjit::Imm(kHeapZeroMemory));     // flags
       a.mov(x86::edx, x86::dword_ptr(x86::ebp, -0x68));  // total
       frame.call3(x86::esi, x86::eax, x86::ecx, x86::edx);
       a.test(x86::eax, x86::eax);
@@ -507,6 +537,18 @@ struct MmTlsModule
       a.bind(cb_done);
       a.jmp(tls_done);
       a.bind(slot_fail);
+      // P1-1: the block is allocated already but never published, so release it
+      // here instead of leaking it. The heap handle from [ebp-0x2C] survives
+      // the resolve_export (a stack local).
+      frame.resolve_export(l_kernel_wide, l_heapfree_name);
+      a.test(x86::eax, x86::eax);
+      a.je(tls_fail);
+      a.mov(x86::esi, x86::eax);
+      a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x2C));  // heap
+      a.mov(x86::ecx, asmjit::Imm(0));                   // flags
+      a.mov(x86::edx, x86::dword_ptr(x86::ebp, -0x38));  // block
+      frame.call3(x86::esi, x86::eax, x86::ecx, x86::edx);
+      a.mov(x86::dword_ptr(x86::ebp, -0x38), asmjit::Imm(0));
       a.jmp(tls_fail);
       a.bind(tls_fail);
       frame.fail_with(0xC0000184);

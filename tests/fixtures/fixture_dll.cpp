@@ -22,6 +22,13 @@ volatile std::uintptr_t g_dllmain_reserved = 0;
 
 __declspec(thread) std::uint32_t g_thread_local_slot = 0xABCDEF01u;
 
+// C1 (P0-2): zero-initialised TLS slot. MSVC keeps the zero-initialised part
+// of the template in the image (SizeOfZeroFill == 0), so the module test
+// rewrites the *mapped* TLS directory to move the whole template into
+// SizeOfZeroFill. Reading this slot then proves the manual path zero-fills the
+// tail of the block instead of exposing heap garbage.
+__declspec(thread) std::uint32_t g_tls_zero_slot;
+
 void NTAPI tls_callback(PVOID dll, DWORD reason, PVOID reserved)
 {
   (void)dll;
@@ -61,6 +68,14 @@ extern "C" __declspec(dllexport) std::uint32_t __stdcall tls_cb_ran_value()
 extern "C" __declspec(dllexport) std::uint32_t __stdcall thread_local_value()
 {
   return g_thread_local_slot;
+}
+
+// C1 (P0-2): the zero-initialised slot; the module test turns the whole TLS
+// template into SizeOfZeroFill, so a non-zero read proves heap garbage leaked
+// into the manual TLS block.
+extern "C" __declspec(dllexport) std::uint32_t __stdcall tls_zero_value()
+{
+  return g_tls_zero_slot;
 }
 
 extern "C" __declspec(dllexport) std::uint64_t __stdcall self_addr_value()

@@ -6,6 +6,7 @@ EXPORTS
     dllmain_tag_value
     tls_cb_ran_value
     thread_local_value
+    tls_zero_value
     self_addr_value
     dllmain_reserved_value
     static_string_inside_fn
