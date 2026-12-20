@@ -69,6 +69,17 @@ void emit_resolve_common(Compiler<Traits>& cc, asmjit::Label find_module, asmjit
   auto& a = cc.assembler();
   namespace x86 = asmjit::x86;
 
+  // API-set forwarder targets (api-ms-win-*) are not in PEB->Ldr; the fallback
+  // loads them by name through kernel32!LoadLibraryW (which resolves the
+  // contract to the real host module).
+  const auto kernel_wide = to_wide("kernel32.dll");
+  auto kernel_wide_label = cc.embed_data(kernel_wide.data(), kernel_wide.size() * sizeof(wchar_t));
+  const auto load_library_name = [] {
+    std::vector<char> v{'L', 'o', 'a', 'd', 'L', 'i', 'b', 'r', 'a', 'r', 'y', 'W', '\0'};
+    return v;
+  }();
+  auto load_library_label = cc.embed_data(load_library_name.data(), load_library_name.size());
+
   if constexpr (Traits::is_x64)
   {
     // rbx = module base, rsi = name ptr, r12d = retries (init 2).
@@ -81,6 +92,8 @@ void emit_resolve_common(Compiler<Traits>& cc, asmjit::Label find_module, asmjit
     auto suffix_done = a.new_label();
     auto fail = a.new_label();
     auto epilogue = a.new_label();
+    auto have_module = a.new_label();
+    auto call_load_library = a.new_label();
 
     a.mov(x86::r12d, asmjit::Imm(2));
     a.bind(retry);
@@ -154,7 +167,31 @@ void emit_resolve_common(Compiler<Traits>& cc, asmjit::Label find_module, asmjit
     a.lea(x86::rcx, x86::ptr(x86::rsp, 0x20));
     call_sibling(cc, find_module);
     a.test(x86::rax, x86::rax);
+    a.jne(have_module);
+    // API-set names (api-ms-win-*) are contract names: they are never in
+    // PEB->Ldr. Resolve kernel32!LoadLibraryW (forwarder-aware) and let the
+    // loader map the API set by that name; then retry the export lookup.
+    a.lea(x86::rcx, x86::ptr(kernel_wide_label));
+    call_sibling(cc, find_module);
+    a.test(x86::rax, x86::rax);
     a.je(fail);
+    a.mov(x86::rcx, x86::rax);
+    a.lea(x86::rdx, x86::ptr(load_library_label));
+    call_sibling(cc, find_export);
+    a.test(x86::rax, x86::rax);
+    a.je(fail);
+    a.mov(x86::rdx, asmjit::Imm(static_cast<std::int64_t>(0x8000000000000000ull)));
+    a.test(x86::rax, x86::rdx);
+    a.je(call_load_library);
+    // Forwarded LoadLibraryW: retry as a normal forwarder (tagged string).
+    a.jmp(fwd_found);
+    a.bind(call_load_library);
+    a.mov(x86::r11, x86::rax);
+    a.lea(x86::rcx, x86::ptr(x86::rsp, 0x20));  // "<api-set>.dll" wide
+    a.call(x86::r11);
+    a.test(x86::rax, x86::rax);
+    a.je(fail);
+    a.bind(have_module);
     a.mov(x86::rbx, x86::rax);  // target module
     // rsi already = func name ptr.
     a.dec(x86::r12d);
@@ -178,6 +215,8 @@ void emit_resolve_common(Compiler<Traits>& cc, asmjit::Label find_module, asmjit
     auto no_fwd = a.new_label();
     auto fail = a.new_label();
     auto epilogue = a.new_label();
+    auto have_module = a.new_label();
+    auto call_load_library = a.new_label();
 
     a.mov(x86::dword_ptr(x86::ebp, -0x2C), asmjit::Imm(2));
     a.bind(retry);
@@ -245,7 +284,30 @@ void emit_resolve_common(Compiler<Traits>& cc, asmjit::Label find_module, asmjit
     a.push(x86::eax);
     call_sibling(cc, find_module);
     a.test(x86::eax, x86::eax);
+    a.jne(have_module);
+    // API-set names are never in PEB->Ldr: resolve kernel32!LoadLibraryW and
+    // let the loader map the contract name, then retry the export lookup.
+    a.lea(x86::eax, x86::ptr(kernel_wide_label));
+    a.push(x86::eax);
+    call_sibling(cc, find_module);
+    a.test(x86::eax, x86::eax);
     a.je(fail);
+    a.lea(x86::ecx, x86::ptr(load_library_label));
+    a.push(x86::ecx);                       // name (arg2, pushed first)
+    a.push(x86::eax);                       // module (arg1)
+    call_sibling(cc, find_export);
+    a.test(x86::eax, x86::eax);
+    a.je(fail);
+    a.test(x86::eax, asmjit::Imm(0x80000000));
+    a.jne(fwd_found);                       // forwarded: retry through fwd_found
+    a.bind(call_load_library);
+    a.mov(x86::esi, x86::eax);
+    a.lea(x86::eax, x86::ptr(x86::ebp, -0xF0));
+    a.push(x86::eax);                       // "<api-set>.dll"
+    a.call(x86::esi);
+    a.test(x86::eax, x86::eax);
+    a.je(fail);
+    a.bind(have_module);
     a.mov(x86::edi, x86::eax);  // target module
     a.mov(x86::ebx, x86::dword_ptr(x86::ebp, -0x24));  // name
     a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x2C));

@@ -77,6 +77,18 @@ struct ManualMapRequest
   // Gated &LdrpTlsList in the target: the stub walks it to detach the dummy
   // LDR_DATA_TABLE_ENTRY pointer from the loader's LDRP_TLS_ENTRY.
   Ptr loader_tls_list{0};
+
+  // --- cross-stage state (append-only after the M9.6 TLS fields) ---
+  // The stage modules can run standalone (tests) or be composed by the
+  // ManualMap entry, so values the monolith kept in stack locals live here:
+  // the manual TLS block/index (installed by the TLS stage, released by the
+  // cleanup stage) and the loader-lock cookie/held flag/unlock function
+  // (taken by the loader-lock stage, released by every stage epilogue).
+  Ptr tls_block{0};          // HeapAlloc'd manual TLS block (0 == none)
+  Ptr tls_index{0};          // TLS slot index the block was installed at
+  Ptr loader_lock_held{0};   // 1 == LdrLockLoaderLock succeeded
+  Ptr loader_lock_cookie{0}; // cookie returned by LdrLockLoaderLock
+  Ptr loader_unlock_fn{0};   // resolved LdrUnlockLoaderLock
 };
 
 static_assert(offsetof(ManualMapRequest<TraitsX64>, image_base) == 0x00, "x64 req image_base");
@@ -109,7 +121,12 @@ static_assert(offsetof(ManualMapRequest<TraitsX64>, loader_ntdll_base) == 0xA0, 
 static_assert(offsetof(ManualMapRequest<TraitsX64>, loader_ntdll_size) == 0xA8, "x64 req loader_ntdll_size");
 static_assert(offsetof(ManualMapRequest<TraitsX64>, loader_prologue) == 0xB0, "x64 req loader_prologue");
 static_assert(offsetof(ManualMapRequest<TraitsX64>, loader_tls_list) == 0xB8, "x64 req loader_tls_list");
-static_assert(sizeof(ManualMapRequest<TraitsX64>) == 0xC0, "x64 req size");
+static_assert(offsetof(ManualMapRequest<TraitsX64>, tls_block) == 0xC0, "x64 req tls_block");
+static_assert(offsetof(ManualMapRequest<TraitsX64>, tls_index) == 0xC8, "x64 req tls_index");
+static_assert(offsetof(ManualMapRequest<TraitsX64>, loader_lock_held) == 0xD0, "x64 req loader_lock_held");
+static_assert(offsetof(ManualMapRequest<TraitsX64>, loader_lock_cookie) == 0xD8, "x64 req loader_lock_cookie");
+static_assert(offsetof(ManualMapRequest<TraitsX64>, loader_unlock_fn) == 0xE0, "x64 req loader_unlock_fn");
+static_assert(sizeof(ManualMapRequest<TraitsX64>) == 0xE8, "x64 req size");
 static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_entry) == 0x54, "x86 req loader_entry");
 static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_aux_base) == 0x58, "x86 req loader_aux_base");
 static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_aux_size) == 0x5C, "x86 req loader_aux_size");
@@ -119,6 +136,11 @@ static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_ntdll_base) == 0x68, 
 static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_ntdll_size) == 0x6C, "x86 req loader_ntdll_size");
 static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_prologue) == 0x70, "x86 req loader_prologue");
 static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_tls_list) == 0x78, "x86 req loader_tls_list");
-static_assert(sizeof(ManualMapRequest<TraitsX86>) == 0x80, "x86 req size");
+static_assert(offsetof(ManualMapRequest<TraitsX86>, tls_block) == 0x7C, "x86 req tls_block");
+static_assert(offsetof(ManualMapRequest<TraitsX86>, tls_index) == 0x80, "x86 req tls_index");
+static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_lock_held) == 0x84, "x86 req loader_lock_held");
+static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_lock_cookie) == 0x88, "x86 req loader_lock_cookie");
+static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_unlock_fn) == 0x8C, "x86 req loader_unlock_fn");
+static_assert(sizeof(ManualMapRequest<TraitsX86>) == 0x90, "x86 req size");
 
 }  // namespace vein::codegen

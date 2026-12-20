@@ -83,6 +83,9 @@ add_custom_target(vein_fixture_cross DEPENDS "${_cross_dll}" "${_cross_fail_dll}
 
 add_dependencies(vein_manual_map_test vein_fixture_native vein_fixture_fail_native
   vein_fixture_fail_tls_native vein_target_native vein_fixture_cross)
+if(TARGET vein_mm_module_test)
+  add_dependencies(vein_mm_module_test vein_fixture_native)
+endif()
 if(TARGET vein_hardening_test)
   add_dependencies(vein_hardening_test vein_fixture_native)
 endif()
