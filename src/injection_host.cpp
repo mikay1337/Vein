@@ -1888,14 +1888,20 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   // on failure we do NOT tear the image down (the target may hold pointers
   // into it); report the Cleanup error explicitly and leave it resident.
   // ManualMapOptions::CleanDataDir gates this pass.
+  // M9 C4 (P1-3): a Cleanup failure no longer discards the mapped image. The
+  // module is mapped and DllMain succeeded; the error is attached to the
+  // result (stage == Cleanup) so the caller keeps ownership and can release.
+  Result<void> cleanup_result = Result<void>::ok();
   if (clean_dirs)
   {
-    if (auto cl = clean_data_directories(image, mem, image_base); !cl)
+    cleanup_result = clean_data_directories(image, mem, image_base);
+    if (!cleanup_result)
     {
-      Error e = cl.error();
+      Error e = cleanup_result.error();
       if (e.stage == MapStage::None)
         e.stage = MapStage::Cleanup;
-      return Result<InjectionResult>::err(e);
+      VEIN_LOG_ERROR("ManualMap cleanup failed: {}", e.message);
+      cleanup_result = Result<void>::err(e);
     }
   }
 
@@ -1941,11 +1947,26 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     // M9 C4: release_image uses this block to unload the imports/exception
     // table before unmapping the image.
     result.import_rollback_block = unload_block;
+    result = apply_cleanup_outcome(std::move(result), cleanup_result);
     result.module_result = static_cast<std::int64_t>(dllmain_result_value);
     VEIN_LOG("ManualMap complete: stage={} loader_tls_owned={} base=0x{:X}", map_stage_name(result.stage),
              loader_tls_owned ? 1 : 0, result.image_base_or_module);
     return Result<InjectionResult>::ok(result);
   }
+}
+
+// M9 C4 (P1-3): keep ownership on a Cleanup failure. The module is mapped and
+// DllMain succeeded; only the header scrub/protection failed, so the result is
+// reported with stage == Cleanup and the error attached instead of being
+// discarded (which used to leak the image with no way to release it).
+auto apply_cleanup_outcome(InjectionResult result, const Result<void>& cleanup) -> InjectionResult
+{
+  if (!cleanup)
+  {
+    result.stage = MapStage::Cleanup;
+    result.cleanup_error = cleanup.error();
+  }
+  return result;
 }
 
 // M9 C3/C4: unload a ManualMap image before unmapping it. The order matters:

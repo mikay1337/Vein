@@ -33,4 +33,10 @@ auto inject_loader(Process& process, const Image& image, LoaderKind kind, remote
 // vein::release_image for every ManualMap result.
 auto release_manual_map_image(Process& process, const InjectionResult& result) -> Result<void>;
 
+// M9 C4 (P1-3): applies the host-side Cleanup outcome to an already mapped
+// result. A cleanup failure is reported on the result (stage == Cleanup plus
+// `cleanup_error`) instead of being turned into an error that would drop the
+// only address able to release the image.
+auto apply_cleanup_outcome(InjectionResult result, const Result<void>& cleanup) -> InjectionResult;
+
 }  // namespace vein::detail

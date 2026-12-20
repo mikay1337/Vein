@@ -140,6 +140,12 @@ struct InjectionResult
   // injection loaded) through it before unmapping, and frees the block.
   // Zero for non-ManualMap results.
   std::uintptr_t import_rollback_block{0};
+  // Appended in M9 C4 (P1-3): the host-side Cleanup pass (header directory
+  // scrub / final protection) failed AFTER the module was fully mapped and
+  // DllMain succeeded. The injection still returns a result (stage ==
+  // MapStage::Cleanup) that owns the image, so the caller can keep using it or
+  // release_image() it - `code` is ErrorCode::Ok when cleanup succeeded.
+  Error cleanup_error{};
 };
 
 // Releases the ManualMap image described by `result` (NtUnmapViewOfSection

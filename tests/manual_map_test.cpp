@@ -23,6 +23,8 @@
 #include <string>
 #include <vector>
 
+#include "src/injection_host.hpp"  // internal: apply_cleanup_outcome (P1-3)
+
 #include "vein/loadedr/ntdll_symbols.hpp"
 #include "vein/pe/image.hpp"
 #include "vein/process/memory.hpp"
@@ -344,6 +346,7 @@ void test_manual_map_same_arch(vein::Process& self)
   const std::uintptr_t base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
   check(base != 0, "ManualMap returned non-null base");
   check(res.value().stage == vein::MapStage::Done, "stage == Done");
+  check(res.value().cleanup_error.code == vein::ErrorCode::Ok, "cleanup succeeded on a healthy map");
   check(res.value().module_result != 0, "DllMain BOOL readback non-zero");
 
   const std::uint32_t magic_rva = resolve_export_rva(img.value(), "magic_value");
@@ -885,6 +888,30 @@ auto loader_lock_released(const std::filesystem::path& path) -> bool
   }
   ::CloseHandle(thread);
   return true;
+}
+
+// M9 C4 (P1-3): a Cleanup failure after a fully mapped module must be
+// reported ON the result instead of discarding it - the result holds the only
+// address able to release the image. The decision is host-side and pure, so it
+// is exercised directly; forcing NtProtectVirtualMemory to fail in the middle
+// of an injection is not reproducible from the public API.
+void test_cleanup_failure_keeps_ownership()
+{
+  std::printf("[manualmap] Cleanup failure keeps the mapped image\n");
+  vein::InjectionResult mapped{};
+  mapped.remote_alloc_base = 0x1000;
+  mapped.remote_alloc_size = 0x2000;
+  mapped.stage = vein::MapStage::Done;
+
+  const auto kept = vein::detail::apply_cleanup_outcome(
+      mapped, vein::Result<void>::err(vein::ErrorCode::RemoteError, "protect failed"));
+  check(kept.stage == vein::MapStage::Cleanup, "cleanup failure stage == Cleanup");
+  check(kept.cleanup_error.code == vein::ErrorCode::RemoteError, "cleanup error is attached");
+  check(kept.remote_alloc_base == 0x1000, "cleanup failure keeps the allocation address");
+
+  const auto clean = vein::detail::apply_cleanup_outcome(mapped, vein::Result<void>::ok());
+  check(clean.stage == vein::MapStage::Done, "successful cleanup keeps the stage");
+  check(clean.cleanup_error.code == vein::ErrorCode::Ok, "successful cleanup attaches no error");
 }
 
 void test_manual_map_dllmain_false(vein::Process& self)
@@ -1474,6 +1501,8 @@ int main(int argc, char** argv)
     test_manual_map_same_arch(self.value());
   if (only == "mmf" || only.empty())
     test_manual_map_dllmain_false(self.value());
+  if (only == "cleanup" || only.empty())
+    test_cleanup_failure_keeps_ownership();
   if (only == "mmhijack" || only.empty())
   {
     test_manual_map_thread_hijack(self.value(), false);
