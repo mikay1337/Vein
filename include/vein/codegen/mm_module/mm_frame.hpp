@@ -105,6 +105,10 @@ struct ReqOff
   static constexpr std::uint32_t loader_lock_held = static_cast<std::uint32_t>(offsetof(R, loader_lock_held));
   static constexpr std::uint32_t loader_lock_cookie = static_cast<std::uint32_t>(offsetof(R, loader_lock_cookie));
   static constexpr std::uint32_t loader_unlock_fn = static_cast<std::uint32_t>(offsetof(R, loader_unlock_fn));
+  static constexpr std::uint32_t loader_release_gate = static_cast<std::uint32_t>(offsetof(R, loader_release_gate));
+  static constexpr std::uint32_t loader_release_prologue =
+      static_cast<std::uint32_t>(offsetof(R, loader_release_prologue));
+  static constexpr std::uint32_t loader_release_slot = static_cast<std::uint32_t>(offsetof(R, loader_release_slot));
 };
 
 // rax/eax = TEB base itself (TEB.Self: gs:[0x30] x64 / fs:[0x18] x86).

@@ -26,8 +26,12 @@
 #include "vein/codegen/compiler.hpp"
 #include "vein/codegen/manual_map_modules.hpp"
 #include "vein/codegen/manual_map_types.hpp"
+#include "vein/codegen/mm_module/release_tls_module.hpp"
 #include "vein/codegen/traits.hpp"
+#include "vein/loadedr/ntdll_symbols.hpp"
 #include "vein/pe/image.hpp"
+#include "vein/process/memory.hpp"
+#include "vein/process/process.hpp"
 
 namespace
 {
@@ -324,6 +328,67 @@ auto tls_template_size(void* base, const vein::Image& image) -> std::size_t
                                     *reinterpret_cast<std::uint32_t*>(dir + 0x00));
 }
 
+// C3: walks the target's LdrpTlsList (node count) so a rollback can be proven
+// to return the loader list to its baseline. `head` is the &LdrpTlsList the
+// PDB resolver produced; nodes are linked by Flink/Blink at +0.
+auto tls_node_count(std::uintptr_t head) -> int
+{
+  if (head == 0)
+    return -1;
+  const auto* entry = reinterpret_cast<const std::uintptr_t*>(head);
+  std::uintptr_t node = entry[0];  // Flink
+  int count = 0;
+  while (node != head && count < 4096)
+  {
+    ++count;
+    node = *reinterpret_cast<const std::uintptr_t*>(node);
+  }
+  return count;
+}
+
+// Resolves the loader-owned TLS symbols for THIS process (handler + list head
+// + releaser) and reports whether the shared rollback gate is ready.
+struct LoaderSymbols
+{
+  bool handler_pair{false};
+  bool rollback{false};
+  std::uintptr_t ntdll_base{0};
+  std::uint64_t ntdll_size{0};
+  std::uintptr_t handle_tls{0};
+  std::uintptr_t tls_list{0};
+  std::uintptr_t release_tls{0};
+  std::uint64_t release_prologue{0};
+};
+
+auto resolve_loader_symbols() -> LoaderSymbols
+{
+  LoaderSymbols out{};
+  auto process = vein::Process::open(::GetCurrentProcessId());
+  if (!process)
+    return out;
+  vein::RemoteMemory mem(process.value());
+  out.ntdll_base = reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(L"ntdll.dll"));
+  if (out.ntdll_base == 0)
+    return out;
+  const auto* dos = reinterpret_cast<const std::uint8_t*>(out.ntdll_base);
+  const auto e_lfanew = *reinterpret_cast<const std::uint32_t*>(dos + 0x3C);
+  out.ntdll_size = *reinterpret_cast<const std::uint32_t*>(dos + e_lfanew + 24 + 0x38);
+  const auto sym = vein::loadedr::resolve_ntdll_tls_symbols(process.value(), mem, out.ntdll_base, out.ntdll_size);
+  out.handler_pair = sym.handle_tls_rva != 0 && sym.tls_list_rva != 0;
+  out.rollback = vein::loadedr::loader_tls_gate_ready(sym, out.ntdll_size);
+  if (out.handler_pair)
+  {
+    out.handle_tls = out.ntdll_base + sym.handle_tls_rva;
+    out.tls_list = out.ntdll_base + sym.tls_list_rva;
+  }
+  if (out.rollback)
+  {
+    out.release_tls = out.ntdll_base + sym.release_tls_rva;
+    out.release_prologue = sym.release_prologue;
+  }
+  return out;
+}
+
 // Dirty the front-end heap with a recognisable pattern in the size class the
 // TLS block uses, so a missing zero-fill cannot pass by accident on fresh heap.
 void dirty_heap(std::size_t bytes)
@@ -498,6 +563,84 @@ int main()
       else
       {
         std::printf("  status=0x%08X stage=%u\n", state.status, state.context.stage());
+      }
+    }
+  }
+
+  // ---- Loader-owned TLS + rollback (C3) ---------------------------------
+  // The dummy LDR_DATA_TABLE_ENTRY only needs DllBase; the loader node is
+  // created by LdrpHandleTlsData and must be removed again by the gated
+  // LdrpReleaseTlsEntry, returning LdrpTlsList to its baseline count.
+  {
+    std::printf("Tls (loader-owned) + rollback\n");
+    const auto loader = resolve_loader_symbols();
+    if (!loader.handler_pair || !loader.rollback)
+    {
+      std::printf("  [skip] loader symbols unavailable in this build\n");
+    }
+    else
+    {
+      auto code = build_stages<Traits, vein::codegen::MmTlsModule<Traits>, vein::codegen::MmReleaseTlsModule<Traits>>();
+      auto tls_fn = reinterpret_cast<StageFn>(code.addr_of("ManualMap::Tls"));
+      auto rel_fn = reinterpret_cast<StageFn>(code.addr_of("ManualMap::ReleaseTls"));
+      MappedFixture mapped(image);
+      if (code.mem == nullptr || tls_fn == nullptr || rel_fn == nullptr || !mapped.base)
+      {
+        check(false, "loader tls + release stages available");
+        ++g_failures;
+      }
+      else
+      {
+        constexpr std::size_t kDummySize = 0x1000;
+        auto* dummy =
+            static_cast<std::uint8_t*>(::VirtualAlloc(nullptr, kDummySize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        check(dummy != nullptr, "dummy loader entry allocated");
+        if (dummy != nullptr)
+        {
+          const auto image_base = reinterpret_cast<std::uintptr_t>(mapped.base);
+          if constexpr (Traits::is_x64)
+            *reinterpret_cast<std::uint64_t*>(dummy + 0x30) = image_base;
+          else
+            *reinterpret_cast<std::uint32_t*>(dummy + 0x18) = static_cast<std::uint32_t>(image_base);
+
+          const int baseline = tls_node_count(loader.tls_list);
+          check(baseline >= 0, "LdrpTlsList readable");
+
+          StageRequest<Traits> state{};
+          fill_request(state, mapped, image, 0);
+          state.req.loader_entry = static_cast<typename Traits::Ptr>(reinterpret_cast<std::uintptr_t>(dummy));
+          state.req.loader_tls_gate = static_cast<typename Traits::Ptr>(loader.handle_tls);
+          state.req.loader_tls_list = static_cast<typename Traits::Ptr>(loader.tls_list);
+          state.req.loader_ntdll_base = static_cast<typename Traits::Ptr>(loader.ntdll_base);
+          state.req.loader_ntdll_size = static_cast<typename Traits::Ptr>(loader.ntdll_size);
+          // Handler prologue: the gate compares it against the in-memory bytes.
+          state.req.loader_prologue = *reinterpret_cast<const std::uint64_t*>(loader.handle_tls);
+          // Rollback gate published by the host (verified releaser).
+          state.req.loader_release_gate = static_cast<typename Traits::Ptr>(loader.release_tls);
+          state.req.loader_release_prologue = loader.release_prologue;
+          std::uint32_t release_status = 0xFFFFFFFFu;
+          state.req.loader_release_slot =
+              static_cast<typename Traits::Ptr>(reinterpret_cast<std::uintptr_t>(&release_status));
+
+          const auto tls_result = tls_fn(&state.req);
+          check(tls_result != 0, "loader-owned TLS adopted");
+          if (tls_result == 0)
+            std::printf("  note: TLS stage failed (stage %u, status 0x%08X)\n", state.context.stage(), state.status);
+          const int adopted = tls_node_count(loader.tls_list);
+          check(adopted == baseline + 1, "loader node added to LdrpTlsList");
+
+          const auto rel_result = rel_fn(&state.req);
+          check(rel_result == 1, "release stage reports success");
+          if (rel_result != 1)
+            std::printf("  release status=0x%08X\n", release_status);
+          else
+            check(release_status == 0, "release NTSTATUS is success");
+          const int after = tls_node_count(loader.tls_list);
+          check(after == baseline, "LdrpTlsList back to baseline after rollback");
+          if (after != baseline)
+            std::printf("  baseline=%d adopted=%d after=%d\n", baseline, adopted, after);
+          ::VirtualFree(dummy, 0, MEM_RELEASE);
+        }
       }
     }
   }

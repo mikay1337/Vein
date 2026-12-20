@@ -134,8 +134,19 @@ struct MmTlsModule
       a.bind(tls_found);
       // Detach: keep the loader node, drop the pointer to the dummy page that
       // the host frees after this stub returns.
+      //
+      // M9 C3: when a verified LdrpReleaseTlsEntry is available the node will
+      // be released later, and the releaser finds it *by* ModuleEntry == entry
+      // (LdrpFindTlsEntry). Zeroing the field would make the node unreachable
+      // and leak it forever, so the detach is skipped on that path; the dummy
+      // page then stays owned by the result until the rollback runs.
+      a.mov(x86::rax, x86::qword_ptr(x86::rbp, kReq));
+      a.cmp(x86::qword_ptr(x86::rax, static_cast<std::int32_t>(Req::loader_release_gate)), asmjit::Imm(0));
+      auto keep_entry = a.new_label();
+      a.jne(keep_entry);
       a.mov(x86::qword_ptr(x86::rbx, static_cast<std::int32_t>(Traits::tls_entry_module_offset)),
             asmjit::Imm(0));
+      a.bind(keep_entry);
       auto tls_state_done = a.new_label();
       // Tell the host the image must stay resident.
       a.mov(x86::rax, x86::qword_ptr(x86::rbp, kReq));
@@ -389,8 +400,15 @@ struct MmTlsModule
       a.bind(tls_found);
       // Detach: the loader keeps the node (TLS index + copied directory) but
       // must never dereference the dummy page, which the host frees later.
+      // M9 C3: skipped when a verified releaser exists - it locates the node
+      // through ModuleEntry == entry (see the x64 note above).
+      a.mov(x86::eax, x86::dword_ptr(x86::ebp, kReq));
+      a.cmp(x86::dword_ptr(x86::eax, static_cast<std::int32_t>(Req::loader_release_gate)), asmjit::Imm(0));
+      auto keep_entry = a.new_label();
+      a.jne(keep_entry);
       a.mov(x86::dword_ptr(x86::ebx, static_cast<std::int32_t>(Traits::tls_entry_module_offset)),
             asmjit::Imm(0));
+      a.bind(keep_entry);
       auto tls_state_done = a.new_label();
       a.mov(x86::eax, x86::dword_ptr(x86::ebp, kReq));
       a.mov(x86::edx, x86::dword_ptr(x86::eax, static_cast<std::int32_t>(Req::loader_state_slot)));

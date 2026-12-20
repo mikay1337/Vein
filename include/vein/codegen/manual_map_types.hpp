@@ -89,6 +89,15 @@ struct ManualMapRequest
   Ptr loader_lock_held{0};   // 1 == LdrLockLoaderLock succeeded
   Ptr loader_lock_cookie{0}; // cookie returned by LdrLockLoaderLock
   Ptr loader_unlock_fn{0};   // resolved LdrUnlockLoaderLock
+
+  // --- M9 C3 rollback (append-only after the cross-stage fields) ---
+  // Gated &LdrpReleaseTlsEntry in the target (0 == no rollback). The stub
+  // takes the loader lock, calls it with `loader_entry` (the dummy entry the
+  // loader node still references), and reports the NTSTATUS through
+  // `loader_release_slot` (host-owned, written in-target).
+  Ptr loader_release_gate{0};
+  std::uint64_t loader_release_prologue{0};  // first 8 prologue bytes
+  Ptr loader_release_slot{0};                // host-owned u32 NTSTATUS out
 };
 
 static_assert(offsetof(ManualMapRequest<TraitsX64>, image_base) == 0x00, "x64 req image_base");
@@ -126,7 +135,10 @@ static_assert(offsetof(ManualMapRequest<TraitsX64>, tls_index) == 0xC8, "x64 req
 static_assert(offsetof(ManualMapRequest<TraitsX64>, loader_lock_held) == 0xD0, "x64 req loader_lock_held");
 static_assert(offsetof(ManualMapRequest<TraitsX64>, loader_lock_cookie) == 0xD8, "x64 req loader_lock_cookie");
 static_assert(offsetof(ManualMapRequest<TraitsX64>, loader_unlock_fn) == 0xE0, "x64 req loader_unlock_fn");
-static_assert(sizeof(ManualMapRequest<TraitsX64>) == 0xE8, "x64 req size");
+static_assert(offsetof(ManualMapRequest<TraitsX64>, loader_release_gate) == 0xE8, "x64 req release gate");
+static_assert(offsetof(ManualMapRequest<TraitsX64>, loader_release_prologue) == 0xF0, "x64 req release prologue");
+static_assert(offsetof(ManualMapRequest<TraitsX64>, loader_release_slot) == 0xF8, "x64 req release slot");
+static_assert(sizeof(ManualMapRequest<TraitsX64>) == 0x100, "x64 req size");
 static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_entry) == 0x54, "x86 req loader_entry");
 static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_aux_base) == 0x58, "x86 req loader_aux_base");
 static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_aux_size) == 0x5C, "x86 req loader_aux_size");
@@ -141,6 +153,9 @@ static_assert(offsetof(ManualMapRequest<TraitsX86>, tls_index) == 0x80, "x86 req
 static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_lock_held) == 0x84, "x86 req loader_lock_held");
 static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_lock_cookie) == 0x88, "x86 req loader_lock_cookie");
 static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_unlock_fn) == 0x8C, "x86 req loader_unlock_fn");
-static_assert(sizeof(ManualMapRequest<TraitsX86>) == 0x90, "x86 req size");
+static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_release_gate) == 0x90, "x86 req release gate");
+static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_release_prologue) == 0x98, "x86 req release prologue");
+static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_release_slot) == 0xA0, "x86 req release slot");
+static_assert(sizeof(ManualMapRequest<TraitsX86>) == 0xA8, "x86 req size");
 
 }  // namespace vein::codegen
