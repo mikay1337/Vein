@@ -670,6 +670,162 @@ bool range_has_no_rwx(std::uintptr_t base, std::size_t size)
   return true;
 }
 
+// M10 option gates (P2-2): every ManualMapOptions bit must actually reach the
+// pipeline, and the default no-RWX guarantee must hold for all of them except
+// the explicit opt-out (NoSetPageProtections).
+void test_manual_map_option_gates(vein::Process& self)
+{
+  const auto path = exe_dir() / "vein_fixture_native.dll";
+  auto img = vein::Image::load_file(path);
+  check(img.success(), "options fixture image loads");
+  if (!img)
+    return;
+  const auto image_size = img.value().size_of_image();
+
+  auto map_with = [&](vein::OptionBits bits) {
+    vein::Options opts{};
+    opts.options = bits;
+    return vein::inject(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx, opts);
+  };
+  auto within_image = [&](std::uintptr_t value, std::uintptr_t base) {
+    return value >= base && value < base + image_size;
+  };
+  // First IAT slot of the image (resolved: a module address; unresolved: the
+  // IMAGE_IMPORT_BY_NAME RVA the loader would have walked).
+  auto first_iat = [&](std::uintptr_t base) -> std::uintptr_t {
+    const auto imports = img.value().directory(1);
+    if (!imports.valid())
+      return 0;
+    const auto iat_rva = *reinterpret_cast<const std::uint32_t*>(base + imports.rva + 16);
+    if (iat_rva == 0)
+      return 0;
+    return *reinterpret_cast<const std::uintptr_t*>(base + iat_rva);
+  };
+
+  // NoRunDllMain: entry point skipped, DllMain tag stays 0.
+  {
+    std::printf("[manualmap] option NoRunDllMain\n");
+    auto res = map_with(vein::make_options(vein::ManualMapOptions::NoRunDllMain));
+    check(res.success(), "NoRunDllMain inject succeeds");
+    if (res)
+    {
+      const auto base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
+      check(res.value().stage == vein::MapStage::Done, "NoRunDllMain: stage == Done");
+      check(res.value().module_result == 0, "NoRunDllMain: no DllMain result");
+      const auto tag_rva = resolve_export_rva(img.value(), "dllmain_tag_value");
+      if (tag_rva != 0)
+        check(reinterpret_cast<FnU32>(base + tag_rva)() == 0, "NoRunDllMain: DllMain really did not run");
+      check(range_has_no_rwx(base, image_size), "NoRunDllMain: no RWX residue");
+      check(vein::release_image(self, res.value()).success(), "NoRunDllMain: release succeeds");
+    }
+  }
+
+  // NoExcuteTls: TLS stage skipped entirely (no loader-owned TLS adopted, no
+  // TLS callback executed).
+  {
+    std::printf("[manualmap] option NoExcuteTls\n");
+    auto res = map_with(vein::make_options(vein::ManualMapOptions::NoExcuteTls));
+    check(res.success(), "NoExcuteTls inject succeeds");
+    if (res)
+    {
+      const auto base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
+      check(!res.value().loader_tls_owned, "NoExcuteTls: no loader-owned TLS");
+      const auto tls_rva = resolve_export_rva(img.value(), "tls_cb_ran_value");
+      if (tls_rva != 0)
+        check(reinterpret_cast<FnU32>(base + tls_rva)() == 0, "NoExcuteTls: TLS callback did not run");
+      check(range_has_no_rwx(base, image_size), "NoExcuteTls: no RWX residue");
+      check(vein::release_image(self, res.value()).success(), "NoExcuteTls: release succeeds");
+    }
+  }
+
+  // NoResolveImport: IAT keeps the thunk RVA instead of a module address.
+  // Combined with NoRunDllMain because the CRT startup behind DllMain calls
+  // imported kernel32 functions - running it with an unresolved IAT would
+  // crash the target (which is exactly what the option means).
+  {
+    std::printf("[manualmap] option NoResolveImport\n");
+    auto res =
+        map_with(vein::make_options(vein::ManualMapOptions::NoResolveImport, vein::ManualMapOptions::NoRunDllMain));
+    check(res.success(), "NoResolveImport inject succeeds");
+    if (res)
+    {
+      const auto base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
+      const auto iat = first_iat(base);
+      check(iat != 0 && iat < image_size, "NoResolveImport: IAT still holds the thunk RVA");
+      check(range_has_no_rwx(base, image_size), "NoResolveImport: no RWX residue");
+      check(vein::release_image(self, res.value()).success(), "NoResolveImport: release succeeds");
+    }
+    // Control: the default path resolves that same slot outside the image.
+    auto resolved = map_with(0);
+    check(resolved.success(), "control inject succeeds");
+    if (resolved)
+    {
+      const auto base = static_cast<std::uintptr_t>(resolved.value().image_base_or_module);
+      const auto iat = first_iat(base);
+      check(iat != 0 && !within_image(iat, base), "control: IAT holds a resolved module address");
+      check(vein::release_image(self, resolved.value()).success(), "control: release succeeds");
+    }
+  }
+
+  // NoResolveDelayImport: the fixture has no delay imports, so the gate is a
+  // no-op here - assert it does not break the pipeline or leave RWX.
+  {
+    std::printf("[manualmap] option NoResolveDelayImport\n");
+    auto res = map_with(vein::make_options(vein::ManualMapOptions::NoResolveDelayImport));
+    check(res.success(), "NoResolveDelayImport inject succeeds");
+    if (res)
+    {
+      const auto base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
+      check(res.value().stage == vein::MapStage::Done, "NoResolveDelayImport: stage == Done");
+      check(range_has_no_rwx(base, image_size), "NoResolveDelayImport: no RWX residue");
+      check(vein::release_image(self, res.value()).success(), "NoResolveDelayImport: release succeeds");
+    }
+  }
+
+  // NoEnableExceptions: exception stage skipped (x64 function table absent).
+  {
+    std::printf("[manualmap] option NoEnableExceptions\n");
+    auto res = map_with(vein::make_options(vein::ManualMapOptions::NoEnableExceptions));
+    check(res.success(), "NoEnableExceptions inject succeeds");
+    if (res)
+    {
+      const auto base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
+      check(res.value().stage == vein::MapStage::Done, "NoEnableExceptions: stage == Done");
+      check(range_has_no_rwx(base, image_size), "NoEnableExceptions: no RWX residue");
+      check(vein::release_image(self, res.value()).success(), "NoEnableExceptions: release succeeds");
+    }
+  }
+
+  // NoSetPageProtections: explicit opt-out of the no-RWX guarantee, so the
+  // staging RWX must still be there (the option is honoured, not ignored).
+  {
+    std::printf("[manualmap] option NoSetPageProtections\n");
+    auto res = map_with(vein::make_options(vein::ManualMapOptions::NoSetPageProtections));
+    check(res.success(), "NoSetPageProtections inject succeeds");
+    if (res)
+    {
+      const auto base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
+      check(!range_has_no_rwx(base, image_size), "NoSetPageProtections: staging RWX is preserved");
+      check(vein::release_image(self, res.value()).success(), "NoSetPageProtections: release succeeds");
+    }
+  }
+
+  // MapFromMemory: forces allocate+copy even for a file-backed image.
+  {
+    std::printf("[manualmap] option MapFromMemory\n");
+    auto res = map_with(vein::make_options(vein::ManualMapOptions::MapFromMemory));
+    check(res.success(), "MapFromMemory inject succeeds");
+    if (res)
+    {
+      const auto base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
+      check(res.value().remote_alloc_kind == vein::RemoteAllocKind::PrivateAllocation,
+            "MapFromMemory: private allocation instead of section view");
+      check(range_has_no_rwx(base, image_size), "MapFromMemory: no RWX residue");
+      check(vein::release_image(self, res.value()).success(), "MapFromMemory: release succeeds");
+    }
+  }
+}
+
 void test_manual_map_copy_fallback(vein::Process& self)
 {
   std::printf("[manualmap] memory image uses allocate+copy fallback\n");
@@ -1512,6 +1668,8 @@ int main(int argc, char** argv)
     test_manual_map_dllmain_false_tls(self.value());
   if (only == "fallback" || only.empty())
     test_manual_map_copy_fallback(self.value());
+  if (only == "options" || only.empty())
+    test_manual_map_option_gates(self.value());
   if (only == "shift" || only.empty())
   {
     test_manual_map_shift(self.value(), 0x10000u, 0x10000u);

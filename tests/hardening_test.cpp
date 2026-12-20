@@ -19,7 +19,9 @@
 #include <string>
 #include <vector>
 
+#include "vein/loadedr/ntdll_symbols.hpp"
 #include "vein/pe/image.hpp"
+#include "vein/process/memory.hpp"
 #include "vein/process/process.hpp"
 #include "vein/vein.hpp"
 
@@ -54,6 +56,40 @@ auto handle_count() -> DWORD
 {
   DWORD count = 0;
   ::GetProcessHandleCount(::GetCurrentProcess(), &count);
+  return count;
+}
+
+// &LdrpTlsList of THIS process (0 when the ntdll PDB is unavailable). The
+// stress loop adopts loader-owned TLS and releases it again, so the node count
+// must return to its baseline - the direct regression check for P0-1.
+auto loader_tls_list_head() -> std::uintptr_t
+{
+  auto process = vein::Process::open(::GetCurrentProcessId());
+  if (!process)
+    return 0;
+  vein::RemoteMemory mem(process.value());
+  const auto base = reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(L"ntdll.dll"));
+  if (base == 0)
+    return 0;
+  const auto* dos = reinterpret_cast<const std::uint8_t*>(base);
+  const auto e_lfanew = *reinterpret_cast<const std::uint32_t*>(dos + 0x3C);
+  const auto size_of_image = *reinterpret_cast<const std::uint32_t*>(dos + e_lfanew + 24 + 0x38);
+  const auto sym = vein::loadedr::resolve_ntdll_tls_symbols(process.value(), mem, base, size_of_image);
+  return sym.tls_list_rva == 0 ? 0 : base + sym.tls_list_rva;
+}
+
+auto tls_node_count(std::uintptr_t head) -> int
+{
+  if (head == 0)
+    return -1;
+  const std::uintptr_t* entry = reinterpret_cast<const std::uintptr_t*>(head);
+  std::uintptr_t node = entry[0];  // Flink
+  int count = 0;
+  while (node != head && count < 4096)
+  {
+    ++count;
+    node = *reinterpret_cast<const std::uintptr_t*>(node);
+  }
   return count;
 }
 
@@ -92,6 +128,8 @@ void test_stress(vein::Process& self, int iterations)
   }
 
   const DWORD handles_before = handle_count();
+  const auto tls_head = loader_tls_list_head();
+  const int tls_before = tls_node_count(tls_head);
   int ok_count = 0;
   int released = 0;
   int rollback_failed = 0;
@@ -129,6 +167,16 @@ void test_stress(vein::Process& self, int iterations)
   const DWORD handles_after = handle_count();
   std::printf("    handles before=%lu after=%lu\n", handles_before, handles_after);
   check(handles_after <= handles_before + 4, "no handle leak beyond transient noise");
+  const int tls_after = tls_node_count(tls_head);
+  if (tls_before >= 0)
+  {
+    std::printf("    LdrpTlsList nodes before=%d after=%d\n", tls_before, tls_after);
+    check(tls_after == tls_before, "no loader TLS node leak after stress");
+  }
+  else
+  {
+    std::printf("    note: LdrpTlsList unavailable, TLS node leak not measured\n");
+  }
 }
 
 void test_failures(vein::Process& self)
