@@ -826,6 +826,55 @@ void test_manual_map_option_gates(vein::Process& self)
   }
 }
 
+// P1-5: Cleanup zeroes the TLS directory in the mapped header. That is only
+// safe if nothing else needs it - in particular a thread created after the
+// cleanup must still receive the loader-owned TLS block (the loader node keeps
+// its own copy of the directory). This test asserts BOTH halves: the entry is
+// gone AND new threads still see the template. If it ever fails, TLS (and
+// Exception) must be removed from the clean list.
+void test_manual_map_clean_tls_directory(vein::Process& self)
+{
+  std::printf("[manualmap] Cleanup zeroes TLS directory; new threads keep TLS\n");
+  const auto path = exe_dir() / "vein_fixture_native.dll";
+  auto img = vein::Image::load_file(path);
+  check(img.success(), "clean TLS fixture loads");
+  if (!img)
+    return;
+  vein::Options opts{};
+  opts.options = vein::make_options(vein::ManualMapOptions::CleanDataDir,
+                                    vein::ManualMapOptions::ShiftModuleBase,
+                                    vein::ManualMapOptions::RunUnderLdrLock);
+  auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
+                          vein::ExecutionType::NtCreateThreadEx, opts);
+  check(res.success(), "CleanDataDir inject succeeds");
+  if (!res)
+    return;
+  const auto base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
+  const auto [tls_rva, tls_size] = mapped_directory_entry(base, 9);
+  check(tls_rva == 0 && tls_size == 0, "TLS directory entry is cleared");
+
+  const std::uint32_t thread_rva = resolve_export_rva(img.value(), "thread_local_value");
+  if (res.value().loader_tls_owned && thread_rva != 0)
+  {
+    TlsThreadProbe probe{};
+    probe.fn = reinterpret_cast<std::uint32_t (*)()>(base + thread_rva);
+    HANDLE thread = ::CreateThread(nullptr, 0, &tls_thread_proc, &probe, 0, nullptr);
+    check(thread != nullptr, "post-cleanup TLS probe thread created");
+    if (thread != nullptr)
+    {
+      check(::WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0, "post-cleanup TLS probe thread finished");
+      ::CloseHandle(thread);
+      check(probe.value == 0xABCDEF01u,
+            "new thread after Cleanup still gets the loader-owned TLS template");
+    }
+  }
+  else
+  {
+    std::printf("    note: loader-owned TLS not adopted; new-thread probe skipped\n");
+  }
+  check(vein::release_image(self, res.value()).success(), "clean TLS release succeeds");
+}
+
 void test_manual_map_copy_fallback(vein::Process& self)
 {
   std::printf("[manualmap] memory image uses allocate+copy fallback\n");
@@ -1670,6 +1719,8 @@ int main(int argc, char** argv)
     test_manual_map_copy_fallback(self.value());
   if (only == "options" || only.empty())
     test_manual_map_option_gates(self.value());
+  if (only == "cleantls" || only.empty())
+    test_manual_map_clean_tls_directory(self.value());
   if (only == "shift" || only.empty())
   {
     test_manual_map_shift(self.value(), 0x10000u, 0x10000u);

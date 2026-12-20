@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <vector>
 
 #include "vein/core/result.hpp"
@@ -232,6 +233,98 @@ bool test_ntdll_symbol_resolution()
   return true;
 }
 
+// P1-6: a cached/downloaded PDB is only trusted after the RSDS identity the
+// target reported has been checked against the file. This pins the validator:
+// the real cached PDB matches, a wrong GUID does not, and a truncated file
+// never does. Keeping it a pure file check avoids corrupting the shared symbol
+// cache that parallel test binaries also read.
+bool test_pdb_identity_validation()
+{
+#if VEIN_ENABLE_PEPDB
+  auto process = vein::Process::open(::GetCurrentProcessId());
+  if (!process)
+    return false;
+  vein::RemoteMemory memory(process.value());
+  const auto ntdll_base = reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(L"ntdll.dll"));
+  if (ntdll_base == 0)
+    return false;
+  const auto* dos = reinterpret_cast<const std::uint8_t*>(ntdll_base);
+  const auto e_lfanew = *reinterpret_cast<const std::uint32_t*>(dos + 0x3C);
+  const auto size_of_image = *reinterpret_cast<const std::uint32_t*>(dos + e_lfanew + 24 + 0x38);
+  const auto resolved =
+      vein::loadedr::resolve_ntdll_tls_symbols(process.value(), memory, ntdll_base, size_of_image);
+  bool guid_known = false;
+  for (const auto byte : resolved.pdb_guid)
+    guid_known = guid_known || byte != 0;
+  if (resolved.pdb_name.empty() || !guid_known)
+  {
+    std::printf("  PDB identity validation skipped (no PDB access)\n");
+    return true;
+  }
+
+  // Find the cached PDB that carries this identity.
+  namespace fs = std::filesystem;
+  fs::path cached;
+  std::error_code ec;
+  const fs::path root(vein::loadedr::symbol_cache_dir());
+  if (fs::is_directory(root, ec))
+  {
+    for (auto it = fs::recursive_directory_iterator(root, ec);
+         !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+    {
+      if (!it->is_regular_file() || it->path().filename() != resolved.pdb_name)
+        continue;
+      if (vein::loadedr::pdb_matches_identity(it->path().string(), resolved.pdb_guid))
+      {
+        cached = it->path();
+        break;
+      }
+    }
+  }
+  if (cached.empty())
+  {
+    std::printf("  PDB identity validation skipped (no matching cached PDB)\n");
+    return true;
+  }
+
+  if (!vein::loadedr::pdb_matches_identity(cached.string(), resolved.pdb_guid))
+    return false;
+  auto wrong_guid = resolved;
+  wrong_guid.pdb_guid[0] ^= 0xFF;
+  if (vein::loadedr::pdb_matches_identity(cached.string(), wrong_guid.pdb_guid))
+    return false;
+
+  // Truncated copy: a partial download must never pass.
+  fs::path truncated = fs::temp_directory_path() / "vein_pdb_identity_truncated.pdb";
+  {
+    std::FILE* in = nullptr;
+    std::FILE* out = nullptr;
+    if (::_wfopen_s(&in, cached.wstring().c_str(), L"rb") != 0 || in == nullptr)
+      return false;
+    if (::_wfopen_s(&out, truncated.wstring().c_str(), L"wb") != 0 || out == nullptr)
+    {
+      std::fclose(in);
+      return false;
+    }
+    std::vector<std::uint8_t> head(512);
+    const auto got = std::fread(head.data(), 1, head.size(), in);
+    const bool wrote = std::fwrite(head.data(), 1, got, out) == got;
+    std::fclose(in);
+    std::fclose(out);
+    if (!wrote)
+      return false;
+  }
+  const bool rejected = !vein::loadedr::pdb_matches_identity(truncated.string(), resolved.pdb_guid);
+  fs::remove(truncated, ec);
+  if (!rejected)
+    return false;
+  std::printf("  PDB identity validated: %s age=%u\n", resolved.pdb_name.c_str(), resolved.pdb_age);
+  return true;
+#else
+  return true;
+#endif
+}
+
 bool test_handle_raii()
 {
   HANDLE raw = ::OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, ::GetCurrentProcessId());
@@ -259,6 +352,9 @@ int main()
   run("test_ntdll_resolver", &test_ntdll_resolver);
   run("test_process_and_snapshot", &test_process_and_snapshot);
   run("test_rejects_bad_inputs", &test_rejects_bad_inputs);
+  // First resolver call in the process: the in-memory symbol cache is empty,
+  // so the identity fields are populated from the PDB file itself.
+  run("test_pdb_identity_validation", &test_pdb_identity_validation);
   run("test_ntdll_symbol_resolution", &test_ntdll_symbol_resolution);
   run("test_handle_raii", &test_handle_raii);
   if (!ok)

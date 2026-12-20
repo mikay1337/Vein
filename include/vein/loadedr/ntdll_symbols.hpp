@@ -61,32 +61,10 @@ struct NtdllTlsSymbols
   std::string pdb_name{};
   std::uint32_t pdb_age{0};
   std::uint32_t pdb_signature{0};
+  // Appended in M9 C7 (P1-6): RSDS GUID bytes of that identity, so a caller can
+  // validate the PDB file it is about to trust (see pdb_matches_identity).
+  std::uint8_t pdb_guid[16]{};
 };
-
-// Where the PDB came from and how it was found.
-enum class PdbSource : std::uint8_t
-{
-  None = 0,
-  MemoryImage,   // parsed out of a .pdb already in the target
-  LocalCache,    // found in the symbol cache directory
-  SymbolServer,  // downloaded from the public symbol server
-};
-
-struct NtdllPdbInfo
-{
-  std::string pdb_name{};
-  std::uint32_t signature{0};
-  std::uint32_t age{0};
-  std::uint8_t guid[16]{};
-  PdbSource source{PdbSource::None};
-  std::string pdb_path{};
-};
-
-// Reads the PDB identity (debug directory RSDS) from the target ntdll image.
-// `ntdll_base` is the target's ntdll load address, `ntdll_size` its
-// SizeOfImage. Returns false when the image has no readable CodeView record.
-auto read_ntdll_pdb_info(Process& process, const RemoteMemory& mem, std::uintptr_t ntdll_base, std::uint64_t ntdll_size)
-    -> bool;
 
 // Resolves the internal ntdll TLS symbols for the target.
 //
@@ -109,6 +87,17 @@ auto resolve_ntdll_tls_symbols(Process& process, const RemoteMemory& mem, std::u
 // loader-owned TLS when this is false (it only needs the handler), but
 // `release_image` must not attempt a rollback it cannot verify.
 auto loader_tls_gate_ready(const NtdllTlsSymbols& symbols, std::uint64_t ntdll_size) -> bool;
+
+// Validates a PDB file against the CodeView identity of the target: true only
+// when the PDB at `path` parses and its GUID equals `guid` (the 16 raw RSDS
+// bytes). Cached and downloaded PDBs go through this before they are trusted,
+// so a corrupted, partial, or wrong-server file is treated as unresolved
+// instead of feeding wrong RVAs to the resolver. False when no PDB parser is
+// compiled in.
+//
+// Only the GUID is compared: the PDB header's own age is not reliable (tooling
+// can bump it after link - observed 4 in wntdll.pdb vs 1 in its RSDS record).
+auto pdb_matches_identity(const std::string& path, const std::uint8_t guid[16]) -> bool;
 
 // The cache directory used for symbol downloads (created on demand).
 auto symbol_cache_dir() -> std::string;

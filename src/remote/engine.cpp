@@ -585,11 +585,6 @@ auto RemoteExecutor::execute(ExecutionMethod method, Arch target_arch, std::uint
   return execute(method, target_arch, routine, argument, options, 0);
 }
 
-static auto dump_hook(RemoteExecutor& exec) -> void
-{
-  (void)exec;
-}
-
 auto RemoteExecutor::execute(ExecutionMethod method, Arch target_arch, std::uint64_t routine, std::uint64_t argument,
                              const Options& options, std::uint32_t entry_offset) -> Result<ExecutionOutcome>
 {

@@ -8,7 +8,7 @@
 #include "vein/loadedr/ntdll_symbols.hpp"
 
 #include <Windows.h>
-#include <urlmon.h>
+#include <winhttp.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -26,7 +26,7 @@
 #include <pdbview/pdbview.hpp>
 #endif
 
-#pragma comment(lib, "urlmon.lib")
+#pragma comment(lib, "winhttp.lib")
 
 namespace vein::loadedr
 {
@@ -48,7 +48,6 @@ constexpr const char* k_release_name = "LdrpReleaseTlsEntry";
 struct PdbIdentity
 {
   std::string name{};
-  std::uint32_t signature{0};
   std::uint32_t age{0};
   std::uint8_t guid[16]{};
 };
@@ -192,7 +191,6 @@ auto read_pdb_identity(const RemoteMemory& mem, std::uintptr_t base, const Remot
     std::string_view full(name, name_len);
     const auto slash = full.find_last_of("\\/");
     id.name = std::string(slash == std::string_view::npos ? full : full.substr(slash + 1));
-    id.signature = 0;
     return id;
   }
   return std::nullopt;
@@ -277,12 +275,14 @@ auto exists_file(const std::string& path) -> bool
   return !path.empty() && std::filesystem::is_regular_file(path, ec);
 }
 
-// Downloads `url` to `dest`. Returns false on any failure (offline, 404).
-// `URLDownloadToFileW` does not create directories, so the symbol-server
-// layout (`<cache>\<pdb>\<key>\<pdb>`) must exist first.
+// Downloads `url` to `dest` with bounded timeouts. URLDownloadToFileW has no
+// timeout at all, so a slow or hostile symbol server could hang the host
+// forever (P1-6); WinHTTP lets every phase be bounded. The body is written to
+// `dest.part` and renamed only on success, so a partial file can never be
+// mistaken for a cached PDB.
 auto download(const std::string& url, const std::string& dest) -> bool
 {
-  const auto wide_url = [](const std::string& s) {
+  const auto wide = [](std::string_view s) {
     std::wstring w;
     w.reserve(s.size());
     for (char c : s)
@@ -291,22 +291,92 @@ auto download(const std::string& url, const std::string& dest) -> bool
   };
   if (!ensure_dir(std::filesystem::path(dest).parent_path().string()))
     return false;
-  const std::wstring wu = wide_url(url);
-  const std::wstring wd = wide_url(dest);
-  // Delete a stale/partial file first so URLDownloadToFileW cannot mistake it
-  // for a cache hit.
-  ::DeleteFileW(wd.c_str());
-  const HRESULT hr = ::URLDownloadToFileW(nullptr, wu.c_str(), wd.c_str(), 0, nullptr);
-  if (FAILED(hr))
+  const std::wstring wurl = wide(url);
+  const std::wstring wdest = wide(dest);
+  const std::wstring wpart = wdest + L".part";
+  ::DeleteFileW(wpart.c_str());
+
+  URL_COMPONENTS parts{};
+  parts.dwStructSize = sizeof(parts);
+  parts.dwSchemeLength = static_cast<DWORD>(-1);
+  parts.dwHostNameLength = static_cast<DWORD>(-1);
+  parts.dwUrlPathLength = static_cast<DWORD>(-1);
+  parts.dwExtraInfoLength = static_cast<DWORD>(-1);
+  if (!::WinHttpCrackUrl(wurl.c_str(), 0, 0, &parts))
+    return false;
+  const std::wstring host(parts.lpszHostName, parts.dwHostNameLength);
+  std::wstring path(parts.lpszUrlPath, parts.dwUrlPathLength);
+  if (parts.lpszExtraInfo != nullptr && parts.dwExtraInfoLength != 0)
+    path.append(parts.lpszExtraInfo, parts.dwExtraInfoLength);
+  if (host.empty() || path.empty())
+    return false;
+
+  HINTERNET session = ::WinHttpOpen(L"Vein/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                                    WINHTTP_NO_PROXY_BYPASS, 0);
+  if (session == nullptr)
+    return false;
+  // resolve, connect, send, receive (ms): a stalled server cannot pin the host.
+  (void)::WinHttpSetTimeouts(session, 5000, 5000, 10000, 30000);
+  const auto port = parts.nPort != 0 ? parts.nPort : INTERNET_DEFAULT_HTTPS_PORT;
+  HINTERNET connect = ::WinHttpConnect(session, host.c_str(), static_cast<INTERNET_PORT>(port), 0);
+  HINTERNET request = nullptr;
+  if (connect != nullptr)
+    request = ::WinHttpOpenRequest(connect, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                   WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                   parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0);
+
+  bool ok = request != nullptr &&
+            ::WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+            ::WinHttpReceiveResponse(request, nullptr);
+  if (ok)
   {
-    ::DeleteFileW(wd.c_str());
+    DWORD status = 0;
+    DWORD status_len = sizeof(status);
+    ok = ::WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                               WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_len, WINHTTP_NO_HEADER_INDEX) &&
+         status == 200;
+  }
+  if (ok)
+  {
+    std::FILE* file = nullptr;
+    if (::_wfopen_s(&file, wpart.c_str(), L"wb") != 0)
+      file = nullptr;
+    ok = file != nullptr;
+    std::vector<char> buffer(64 * 1024);
+    while (ok)
+    {
+      DWORD read = 0;
+      if (!::WinHttpReadData(request, buffer.data(), static_cast<DWORD>(buffer.size()), &read))
+        ok = false;
+      else if (read == 0)
+        break;  // end of body
+      else if (std::fwrite(buffer.data(), 1, read, file) != read)
+        ok = false;
+    }
+    if (file != nullptr)
+      std::fclose(file);
+  }
+  if (request != nullptr)
+    ::WinHttpCloseHandle(request);
+  if (connect != nullptr)
+    ::WinHttpCloseHandle(connect);
+  ::WinHttpCloseHandle(session);
+
+  if (!ok)
+  {
+    ::DeleteFileW(wpart.c_str());
+    return false;
+  }
+  if (!::MoveFileExW(wpart.c_str(), wdest.c_str(), MOVEFILE_REPLACE_EXISTING))
+  {
+    ::DeleteFileW(wpart.c_str());
     return false;
   }
   return exists_file(dest);
 }
 
 // Locates the PDB for `id`, downloading it when a symbol server is configured.
-auto locate_pdb(const PdbIdentity& id) -> std::pair<std::string, PdbSource>
+auto locate_pdb(const PdbIdentity& id) -> std::string
 {
   const auto path = parse_symbol_path(symbol_path());
   const std::string cache = path.cache.empty() ? symbol_cache_dir() : path.cache;
@@ -315,16 +385,34 @@ auto locate_pdb(const PdbIdentity& id) -> std::pair<std::string, PdbSource>
 
   // Symbol-server layout: <cache>\<name>\<key>\<name>
   const std::string cached = (std::filesystem::path(cache) / id.name / key / id.name).string();
+  const auto wide = [](const std::string& s) {
+    std::wstring w;
+    for (char c : s)
+      w.push_back(static_cast<wchar_t>(static_cast<unsigned char>(c)));
+    return w;
+  };
+  // A cached file is only trusted when it is really the PDB the target's
+  // CodeView record names: a partial download or a file for another build must
+  // not feed RVAs to the resolver (P1-6).
   if (exists_file(cached))
-    return {cached, PdbSource::LocalCache};
+  {
+    if (pdb_matches_identity(cached, id.guid))
+      return cached;
+    ::DeleteFileW(wide(cached).c_str());
+  }
 
   if (!ensure_dir(cache))
-    return {"", PdbSource::None};
+    return {};
 
   const std::string url = server + "/" + id.name + "/" + key + "/" + id.name;
   if (download(url, cached))
-    return {cached, PdbSource::SymbolServer};
-  return {"", PdbSource::None};
+  {
+    if (pdb_matches_identity(cached, id.guid))
+      return cached;
+    // Wrong file (truncated, wrong server content): never reuse it.
+    ::DeleteFileW(wide(cached).c_str());
+  }
+  return {};
 }
 
 // --- process-wide resolution cache ----------------------------------------
@@ -377,6 +465,13 @@ void store_cached(const PdbIdentity& id, std::uint32_t handle_rva, std::uint32_t
   entry.unresolved = unresolved;
   auto& cache = symbol_cache();
   std::lock_guard<std::mutex> guard(symbol_cache_lock());
+  // The cache is an optimisation, not state: a handful of ntdll identities is
+  // all it should ever hold. Bound it so a long-lived host resolving many
+  // builds cannot grow without limit (P3-3); dropping entries only costs a
+  // re-resolve.
+  constexpr std::size_t k_max_cached_identities = 64;
+  if (cache.size() >= k_max_cached_identities)
+    cache.clear();
   cache[symbol_key(id)] = entry;
 }
 
@@ -440,6 +535,31 @@ auto open_pdb(const std::string& path, pdbview::PdbFile& file, pdbview::PdbView&
 
 }  // namespace
 
+auto pdb_matches_identity(const std::string& path, const std::uint8_t guid[16]) -> bool
+{
+#if VEIN_ENABLE_PEPDB
+  if (path.empty() || guid == nullptr)
+    return false;
+  auto file = pdbview::PdbFile::open(std::filesystem::path(path));
+  if (!file)
+    return false;
+  const auto& info = file.value().view().info();
+  std::uint32_t data1 = 0;
+  std::uint16_t data2 = 0;
+  std::uint16_t data3 = 0;
+  std::memcpy(&data1, guid, sizeof(data1));
+  std::memcpy(&data2, guid + 4, sizeof(data2));
+  std::memcpy(&data3, guid + 6, sizeof(data3));
+  return info.guid.data1 == data1 && info.guid.data2 == data2 && info.guid.data3 == data3 &&
+         std::memcmp(info.guid.data4.data(), guid + 8, 8) == 0;
+#else
+  (void)path;
+  (void)guid;
+  return false;  // no PDB parser compiled in: nothing can be verified
+#endif
+}
+
+
 auto symbol_cache_dir() -> std::string
 {
   const std::string local = env_var(L"LOCALAPPDATA");
@@ -458,17 +578,6 @@ auto symbol_path() -> std::string
   return path;
 }
 
-auto read_ntdll_pdb_info(Process& process, const RemoteMemory& mem, std::uintptr_t ntdll_base, std::uint64_t ntdll_size)
-    -> bool
-{
-  (void)process;
-  (void)ntdll_size;
-  const auto headers = read_remote_headers(mem, ntdll_base);
-  if (!headers)
-    return false;
-  return read_pdb_identity(mem, ntdll_base, *headers).has_value();
-}
-
 auto resolve_ntdll_tls_symbols(Process& process, const RemoteMemory& mem, std::uintptr_t ntdll_base,
                                std::uint64_t ntdll_size) -> NtdllTlsSymbols
 {
@@ -484,6 +593,7 @@ auto resolve_ntdll_tls_symbols(Process& process, const RemoteMemory& mem, std::u
     return out;
   out.pdb_name = identity->name;
   out.pdb_age = identity->age;
+  std::memcpy(out.pdb_guid, identity->guid, sizeof(out.pdb_guid));
 
   if (const auto cached = find_cached(*identity))
   {
@@ -502,13 +612,12 @@ auto resolve_ntdll_tls_symbols(Process& process, const RemoteMemory& mem, std::u
   }
 
 #if VEIN_ENABLE_PEPDB
-  const auto [pdb_path, source] = locate_pdb(*identity);
+  const auto pdb_path = locate_pdb(*identity);
   if (pdb_path.empty())
   {
     store_cached(*identity, 0, 0, 0, true);
     return out;
   }
-  (void)source;
 
   pdbview::PdbFile file;
   pdbview::PdbView view;
