@@ -667,8 +667,7 @@ auto try_section_view(const Image& image, const Process& process, const RemoteMe
 // resolved tables inside sections are untouched. Only the header page span
 // holding the directory array is temporarily RW (never RWX), then restored
 // to PAGE_READONLY.
-auto clean_data_directories(const Image& image, const RemoteMemory& mem, std::uintptr_t image_base)
-    -> Result<void>
+auto clean_data_directories(const Image& image, const RemoteMemory& mem, std::uintptr_t image_base) -> Result<void>
 {
   auto make_err = [](ErrorCode code, const char* msg) {
     return Result<void>::err(code, msg);
@@ -929,8 +928,8 @@ auto make_loader_aux_layout() -> LoaderAuxLayout
 // as DllBase. Callers write the buffer either into a separate aux allocation
 // (SectionView) or into the embedded tail of the image allocation.
 auto build_loader_aux_block(const Image& /*image*/, const LoaderAuxLayout& layout, bool is64,
-                            std::uintptr_t /*block_base*/, std::uintptr_t image_base,
-                            std::uint64_t /*size_of_image*/) -> std::vector<std::uint8_t>
+                            std::uintptr_t /*block_base*/, std::uintptr_t image_base, std::uint64_t /*size_of_image*/)
+    -> std::vector<std::uint8_t>
 {
   std::vector<std::uint8_t> block(static_cast<std::size_t>(layout.size), 0);
   const std::uint64_t dll_base_off = is64 ? 0x30 : 0x18;
@@ -948,20 +947,34 @@ auto map_stage_name(MapStage stage) -> const char*
 {
   switch (stage)
   {
-    case MapStage::Map: return "Map";
-    case MapStage::Reloc: return "Reloc";
-    case MapStage::Cookie: return "Cookie";
-    case MapStage::Imports: return "Imports";
-    case MapStage::Exception: return "Exception";
-    case MapStage::Tls: return "Tls";
-    case MapStage::Protect: return "Protect";
-    case MapStage::DllMain: return "DllMain";
-    case MapStage::Done: return "Done";
-    case MapStage::SectionMap: return "SectionMap";
-    case MapStage::LoaderLock: return "LoaderLock";
-    case MapStage::LoaderTls: return "LoaderTls";
-    case MapStage::Cleanup: return "Cleanup";
-    default: return "None";
+  case MapStage::Map:
+    return "Map";
+  case MapStage::Reloc:
+    return "Reloc";
+  case MapStage::Cookie:
+    return "Cookie";
+  case MapStage::Imports:
+    return "Imports";
+  case MapStage::Exception:
+    return "Exception";
+  case MapStage::Tls:
+    return "Tls";
+  case MapStage::Protect:
+    return "Protect";
+  case MapStage::DllMain:
+    return "DllMain";
+  case MapStage::Done:
+    return "Done";
+  case MapStage::SectionMap:
+    return "SectionMap";
+  case MapStage::LoaderLock:
+    return "LoaderLock";
+  case MapStage::LoaderTls:
+    return "LoaderTls";
+  case MapStage::Cleanup:
+    return "Cleanup";
+  default:
+    return "None";
   }
 }
 
@@ -969,20 +982,34 @@ auto to_map_stage(std::uint32_t stage) -> MapStage
 {
   switch (stage)
   {
-    case 1: return MapStage::Map;
-    case 2: return MapStage::Reloc;
-    case 3: return MapStage::Cookie;
-    case 4: return MapStage::Imports;
-    case 5: return MapStage::Exception;
-    case 6: return MapStage::Tls;
-    case 7: return MapStage::Protect;
-    case 8: return MapStage::DllMain;
-    case 9: return MapStage::Done;
-    case 10: return MapStage::SectionMap;
-    case 11: return MapStage::LoaderLock;
-    case 12: return MapStage::LoaderTls;
-    case 13: return MapStage::Cleanup;
-    default: return MapStage::None;
+  case 1:
+    return MapStage::Map;
+  case 2:
+    return MapStage::Reloc;
+  case 3:
+    return MapStage::Cookie;
+  case 4:
+    return MapStage::Imports;
+  case 5:
+    return MapStage::Exception;
+  case 6:
+    return MapStage::Tls;
+  case 7:
+    return MapStage::Protect;
+  case 8:
+    return MapStage::DllMain;
+  case 9:
+    return MapStage::Done;
+  case 10:
+    return MapStage::SectionMap;
+  case 11:
+    return MapStage::LoaderLock;
+  case 12:
+    return MapStage::LoaderTls;
+  case 13:
+    return MapStage::Cleanup;
+  default:
+    return MapStage::None;
   }
 }
 
@@ -994,8 +1021,8 @@ auto to_map_stage(std::uint32_t stage) -> MapStage
 namespace detail
 {
 
-auto inject_load_library(Process& process, const Image& image, remote::ExecutionMethod method,
-                         const Options& options) -> Result<InjectionResult>
+auto inject_load_library(Process& process, const Image& image, remote::ExecutionMethod method, const Options& options)
+    -> Result<InjectionResult>
 {
   if (!image.is_dll())
     return Result<InjectionResult>::err(ErrorCode::InvalidImage, "image is not a DLL");
@@ -1036,12 +1063,12 @@ auto inject_load_library(Process& process, const Image& image, remote::Execution
         using Traits = typename std::decay_t<decltype(cc)>::TraitsType;
         (void)cc.template emit_module<codegen::LoadLibraryModule<Traits>>();
       },
-      [&remote_path, &path_bytes](const remote::RemoteExecutor::DeployInfo& info)
-          -> Result<std::pair<std::uint64_t, std::uint64_t>> {
+      [&remote_path,
+       &path_bytes](const remote::RemoteExecutor::DeployInfo& info) -> Result<std::pair<std::uint64_t, std::uint64_t>> {
         const std::uint64_t routine = info.symbol_address("LoadLibraryW");
         if (routine == 0)
           return Result<std::pair<std::uint64_t, std::uint64_t>>::err(ErrorCode::InternalError,
-                                                                       "LoadLibraryW symbol not emitted");
+                                                                      "LoadLibraryW symbol not emitted");
         return Result<std::pair<std::uint64_t, std::uint64_t>>::ok({routine, remote_path});
       },
       "LoadLibraryW");
@@ -1066,8 +1093,7 @@ auto inject_load_library(Process& process, const Image& image, remote::Execution
   result.remote_alloc_size = path_bytes;
   guard.armed = false;  // path buffer freed below explicitly (keep base for reporting? freed now)
   (void)mem.free(remote_path);
-  VEIN_LOG("LoadLibraryX complete: module={} win32_error={}",
-           result.image_base_or_module, result.win32_error);
+  VEIN_LOG("LoadLibraryX complete: module={} win32_error={}", result.image_base_or_module, result.win32_error);
   return Result<InjectionResult>::ok(result);
 }
 
@@ -1115,9 +1141,8 @@ auto inject_loader(Process& process, const Image& image, LoaderKind kind, remote
 
   // Host-owned slots (outlive the stub page). LdrLoadDll only; allocated
   // unconditionally so the request layout is uniform.
-  auto alloc_slots = mem.requires_low_addresses()
-                         ? mem.allocate_low(2 * sizeof(std::uint64_t), PAGE_READWRITE)
-                         : mem.allocate(0, 2 * sizeof(std::uint64_t), PAGE_READWRITE);
+  auto alloc_slots = mem.requires_low_addresses() ? mem.allocate_low(2 * sizeof(std::uint64_t), PAGE_READWRITE)
+                                                  : mem.allocate(0, 2 * sizeof(std::uint64_t), PAGE_READWRITE);
   if (!alloc_slots)
     return Result<InjectionResult>::err(alloc_slots.error());
   const std::uintptr_t slots_base = alloc_slots.value();
@@ -1135,8 +1160,7 @@ auto inject_loader(Process& process, const Image& image, LoaderKind kind, remote
                  path_bytes, options.load_flags);
   // For LdrLoadDll the request's dwFlags field carries the wide length
   // (WCHAR count, excl. NUL); for LoadLibraryExW it carries load_flags.
-  const std::uint32_t req_flags =
-      is_ldr ? static_cast<std::uint32_t>(path.size()) : options.load_flags;
+  const std::uint32_t req_flags = is_ldr ? static_cast<std::uint32_t>(path.size()) : options.load_flags;
 
   remote::RemoteExecutor executor(process);
   auto outcome = executor.execute_injection(
@@ -1148,14 +1172,14 @@ auto inject_loader(Process& process, const Image& image, LoaderKind kind, remote
         else
           (void)cc.template emit_module<codegen::LoadLibraryExModule<Traits>>();
       },
-      [&, req_flags, status_slot, result_slot, is_ldr](const remote::RemoteExecutor::DeployInfo& info)
-          -> Result<std::pair<std::uint64_t, std::uint64_t>> {
+      [&, req_flags, status_slot, result_slot,
+       is_ldr](const remote::RemoteExecutor::DeployInfo& info) -> Result<std::pair<std::uint64_t, std::uint64_t>> {
         const char* sym = is_ldr ? "LdrLoadDll" : "LoadLibraryExW";
         const std::uint64_t routine = info.symbol_address(sym);
         const std::uint64_t request_addr = info.symbol_address("LoaderRequest");
         if (routine == 0 || request_addr == 0)
           return Result<std::pair<std::uint64_t, std::uint64_t>>::err(ErrorCode::InternalError,
-                                                                       "loader symbol not emitted");
+                                                                      "loader symbol not emitted");
         auto fill = [&](auto& req) -> bool {
           using ReqPtr = typename std::decay_t<decltype(req)>::Ptr;
           req.dwFlags = req_flags;
@@ -1261,14 +1285,16 @@ auto inject_loader(Process& process, const Image& image, LoaderKind kind, remote
 namespace detail
 {
 
-auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMethod method,
-                       const Options& options) -> Result<InjectionResult>
+auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMethod method, const Options& options)
+    -> Result<InjectionResult>
 {
   if (!image.is_dll())
     return Result<InjectionResult>::err(ErrorCode::InvalidImage, "image is not a DLL");
 
   const OptionBits option_bits = resolved_option_bits(options);
-  const auto opted = [&](ManualMapOptions option) { return has_option(option_bits, option); };
+  const auto opted = [&](ManualMapOptions option) {
+    return has_option(option_bits, option);
+  };
 
   RemoteMemory mem(process);
   const std::uint64_t size_of_image = image.size_of_image();
@@ -1360,8 +1386,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     if (want_loader_aux)
     {
       if (alloc_size > std::numeric_limits<std::uint64_t>::max() - loader_layout.size)
-        return Result<InjectionResult>::err(ErrorCode::InvalidArgument,
-                                           "image allocation + loader metadata overflows");
+        return Result<InjectionResult>::err(ErrorCode::InvalidArgument, "image allocation + loader metadata overflows");
       alloc_size += loader_layout.size;
     }
     total_size = alloc_size;
@@ -1376,8 +1401,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     alloc_base = alloc.value();
     alloc_kind = RemoteAllocKind::PrivateAllocation;
     image_base = alloc_base + static_cast<std::uintptr_t>(shift);
-    VEIN_LOG_DEBUG("ManualMap: private image region allocated (base=0x{:X}, size=0x{:X})", alloc_base,
-                   alloc_size);
+    VEIN_LOG_DEBUG("ManualMap: private image region allocated (base=0x{:X}, size=0x{:X})", alloc_base, alloc_size);
   }
   else
   {
@@ -1389,8 +1413,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   // treats them identically.
   if (want_loader_aux && alloc_kind == RemoteAllocKind::PrivateAllocation)
   {
-    loader_aux_base = alloc_base + static_cast<std::uintptr_t>(shift) +
-                      static_cast<std::uintptr_t>(image_span);
+    loader_aux_base = alloc_base + static_cast<std::uintptr_t>(shift) + static_cast<std::uintptr_t>(image_span);
     loader_aux_size = loader_layout.size;
     loader_aux_embedded = true;
   }
@@ -1454,8 +1477,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   };
 
   if (process.arch() == Arch::X86 &&
-      (image_base > 0xFFFFFFFFull ||
-       static_cast<std::uint64_t>(image_base) + image_span > 0x100000000ull))
+      (image_base > 0xFFFFFFFFull || static_cast<std::uint64_t>(image_base) + image_span > 0x100000000ull))
     return fail(Error{ErrorCode::RemoteAddressOutOfRange, "image base exceeds x86 address space"}, MapStage::Map);
 
   // Apply the host-side stages: for a section view, patch the mapped view in
@@ -1465,8 +1487,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   if (alloc_kind == RemoteAllocKind::SectionView)
   {
     const std::uintptr_t base_capture = image_base;
-    auto write_remote = [&mem, base_capture](std::uint64_t rva, const void* data,
-                                             std::size_t size) -> Result<void> {
+    auto write_remote = [&mem, base_capture](std::uint64_t rva, const void* data, std::size_t size) -> Result<void> {
       const std::uint64_t addr = static_cast<std::uint64_t>(base_capture) + rva;
       if (addr > std::numeric_limits<std::uintptr_t>::max())
         return Result<void>::err(ErrorCode::OutOfBounds, "mapped patch RVA out of range");
@@ -1517,9 +1538,8 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   // stub's own lifetime): the shellcode writes DllMain's BOOL here so the
   // host can read it back after the engine returns (the stub page itself is
   // freed by the engine before control returns here).
-  auto slot_alloc = mem.requires_low_addresses()
-                        ? mem.allocate_low(sizeof(std::uint64_t), PAGE_READWRITE)
-                        : mem.allocate(0, sizeof(std::uint64_t), PAGE_READWRITE);
+  auto slot_alloc = mem.requires_low_addresses() ? mem.allocate_low(sizeof(std::uint64_t), PAGE_READWRITE)
+                                                 : mem.allocate(0, sizeof(std::uint64_t), PAGE_READWRITE);
   if (!slot_alloc)
     return fail(slot_alloc.error(), MapStage::DllMain);
   const std::uintptr_t result_slot = slot_alloc.value();
@@ -1555,8 +1575,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     const bool is64 = process.arch() == Arch::X64;
     loader_entry = loader_aux_base;
     loader_aux_size = loader_layout.size;
-    auto block = build_loader_aux_block(image, loader_layout, is64, loader_aux_base, image_base,
-                                       size_of_image);
+    auto block = build_loader_aux_block(image, loader_layout, is64, loader_aux_base, image_base, size_of_image);
     if (auto w = mem.write(loader_aux_base, block.data(), block.size()); !w)
       return fail(w.error(), MapStage::Tls);
   }
@@ -1583,8 +1602,8 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
         using Traits = typename std::decay_t<decltype(cc)>::TraitsType;
         (void)cc.template emit_module<codegen::ManualMapModule<Traits>>();
       },
-      [&, image_base, result_slot](const remote::RemoteExecutor::DeployInfo& info)
-          -> Result<std::pair<std::uint64_t, std::uint64_t>> {
+      [&, image_base,
+       result_slot](const remote::RemoteExecutor::DeployInfo& info) -> Result<std::pair<std::uint64_t, std::uint64_t>> {
         const std::uint64_t routine = info.symbol_address("ManualMap");
         const std::uint64_t request_addr = info.symbol_address("ManualMapRequest");
         if (routine == 0 || request_addr == 0)
@@ -1842,8 +1861,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
       if (span == 0)
         continue;
       const std::uint64_t start = static_cast<std::uint64_t>(sec.virtual_address) & ~(page - 1ull);
-      const std::uint64_t end =
-          align_up64(static_cast<std::uint64_t>(sec.virtual_address) + span, page);
+      const std::uint64_t end = align_up64(static_cast<std::uint64_t>(sec.virtual_address) + span, page);
       if (end <= start)
         continue;
       const std::uintptr_t addr = image_base + start;
@@ -1867,8 +1885,8 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
       if (total_size > tail_start)
       {
         if (auto pr = mem.protect(alloc_base + static_cast<std::uintptr_t>(tail_start),
-                                  static_cast<std::size_t>(total_size - tail_start),
-                                  PAGE_READONLY); !pr)
+                                  static_cast<std::size_t>(total_size - tail_start), PAGE_READONLY);
+            !pr)
           return fail_after_stub(pr.error(), MapStage::Protect);
       }
     }
@@ -1877,8 +1895,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     // the stub only reads/writes it in-target before this point.
     if (loader_aux_embedded && loader_aux_base != 0)
     {
-      if (auto pr = mem.protect(loader_aux_base, static_cast<std::size_t>(loader_aux_size),
-                                PAGE_READWRITE); !pr)
+      if (auto pr = mem.protect(loader_aux_base, static_cast<std::size_t>(loader_aux_size), PAGE_READWRITE); !pr)
         return fail_after_stub(pr.error(), MapStage::Protect);
     }
   }
