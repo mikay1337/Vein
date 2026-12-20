@@ -134,6 +134,12 @@ struct InjectionResult
   std::uint64_t loader_ntdll_size{0};
   std::uintptr_t loader_release_slot{0};  // host-owned u32 NTSTATUS out
   bool loader_aux_separate{false};        // dummy block is its own allocation
+  // Appended in M9 C4 (P1-2): host-owned unload bookkeeping block
+  // (codegen::ManualMapUnloadState). `release_image` runs the target-side
+  // unload (RtlDeleteFunctionTable + FreeLibrary of the modules this
+  // injection loaded) through it before unmapping, and frees the block.
+  // Zero for non-ManualMap results.
+  std::uintptr_t import_rollback_block{0};
 };
 
 // Releases the ManualMap image described by `result` (NtUnmapViewOfSection

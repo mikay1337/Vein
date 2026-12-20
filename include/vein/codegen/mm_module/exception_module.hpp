@@ -67,10 +67,27 @@ struct MmExceptionModule
       a.mov(x86::rdx, x86::rax);
       a.mov(x86::rax, x86::qword_ptr(x86::rbp, kReq));
       a.mov(x86::r8, x86::ptr(x86::rax, static_cast<std::int32_t>(Req::image_base)));
+      // Publish the table identity before the call: the unload stage can only
+      // delete a table it can name, and `exception_added` is set afterwards.
+      auto skip_table = a.new_label();
+      a.mov(x86::r10, x86::ptr(x86::rax, static_cast<std::int32_t>(Req::import_rollback_slot)));
+      a.test(x86::r10, x86::r10);
+      a.je(skip_table);
+      a.mov(x86::ptr(x86::r10, 0x10), x86::rcx);
+      a.mov(x86::ptr(x86::r10, 0x18), x86::rdx);
+      a.bind(skip_table);
       a.mov(x86::r11, x86::qword_ptr(x86::rbp, -0x78));
       frame.call_plain(x86::r11);
       a.test(x86::al, x86::al);
       a.je(exc_fail);
+      // Record that the table is live so unload knows to delete it.
+      auto flag_done = a.new_label();
+      a.mov(x86::r10, x86::qword_ptr(x86::rbp, kReq));
+      a.mov(x86::r10, x86::ptr(x86::r10, static_cast<std::int32_t>(Req::import_rollback_slot)));
+      a.test(x86::r10, x86::r10);
+      a.je(flag_done);
+      a.mov(x86::dword_ptr(x86::r10, 8), asmjit::Imm(1));
+      a.bind(flag_done);
       a.jmp(exc_done);
       a.bind(exc_fail);
       frame.fail_with(0xC0000001);  // STATUS_UNSUCCESSFUL

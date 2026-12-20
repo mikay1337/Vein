@@ -42,6 +42,28 @@ struct MmImportsModule
     {
       frame.set_stage(k_stage_imports);
 
+      // Records an HMODULE returned by LoadLibraryW in the host-owned unload
+      // block (ManualMapUnloadState), so a failed injection or a release can
+      // free exactly the modules this injection loaded. Preserves rax.
+      auto emit_record_module = [&]() {
+        auto record_done = a.new_label();
+        auto record_overflow = a.new_label();
+        a.mov(x86::r10, x86::qword_ptr(x86::rbp, kReq));
+        a.mov(x86::r11, x86::ptr(x86::r10, static_cast<std::int32_t>(Req::import_rollback_slot)));
+        a.test(x86::r11, x86::r11);
+        a.je(record_done);
+        a.mov(x86::r10d, x86::dword_ptr(x86::r11));
+        a.cmp(x86::r10d, asmjit::Imm(static_cast<std::int32_t>(k_max_tracked_imports)));
+        a.jae(record_overflow);
+        a.mov(x86::ptr(x86::r11, x86::r10, 3, static_cast<std::int32_t>(kUnloadImportsOff)), x86::rax);
+        a.inc(x86::r10d);
+        a.mov(x86::dword_ptr(x86::r11), x86::r10d);
+        a.jmp(record_done);
+        a.bind(record_overflow);
+        a.inc(x86::dword_ptr(x86::r11, 4));
+        a.bind(record_done);
+      };
+
       auto emit_walk = [&](const mm::Walk& w, std::uint32_t req_rva_off) {
         auto walk_done = a.new_label();
         a.mov(x86::rax, x86::qword_ptr(x86::rbp, kReq));
@@ -140,6 +162,7 @@ struct MmImportsModule
         frame.call_plain(load_library);
         a.test(x86::rax, x86::rax);
         a.je(mod_failed);
+        emit_record_module();
         a.bind(have_mod);
         a.mov(x86::qword_ptr(x86::rbp, -0x68), x86::rax);  // dll_base
 
@@ -283,6 +306,7 @@ struct MmImportsModule
         frame.call_plain(load_library);
         a.test(x86::rax, x86::rax);
         a.je(proc_fail);
+        emit_record_module();
         a.bind(fwd_have_mod);
         a.mov(x86::rcx, x86::rax);
         a.mov(x86::rdx, x86::qword_ptr(x86::rbp, -0x98));
@@ -329,6 +353,27 @@ struct MmImportsModule
     else
     {
       frame.set_stage(k_stage_imports);
+
+      // x86 counterpart of the x64 recorder: preserves eax (module base) and
+      // uses ecx/edx as scratch right after the LoadLibraryW call.
+      auto emit_record_module = [&]() {
+        auto record_done = a.new_label();
+        auto record_overflow = a.new_label();
+        a.mov(x86::ecx, x86::dword_ptr(x86::ebp, kReq));
+        a.mov(x86::edx, x86::dword_ptr(x86::ecx, static_cast<std::int32_t>(Req::import_rollback_slot)));
+        a.test(x86::edx, x86::edx);
+        a.je(record_done);
+        a.mov(x86::ecx, x86::dword_ptr(x86::edx));
+        a.cmp(x86::ecx, asmjit::Imm(static_cast<std::int32_t>(k_max_tracked_imports)));
+        a.jae(record_overflow);
+        a.mov(x86::dword_ptr(x86::edx, x86::ecx, 3, static_cast<std::int32_t>(kUnloadImportsOff)), x86::eax);
+        a.inc(x86::ecx);
+        a.mov(x86::dword_ptr(x86::edx), x86::ecx);
+        a.jmp(record_done);
+        a.bind(record_overflow);
+        a.inc(x86::dword_ptr(x86::edx, 4));
+        a.bind(record_done);
+      };
 
       auto emit_walk = [&](const mm::Walk& w, std::uint32_t req_rva_off) {
         auto walk_done = a.new_label();
@@ -428,6 +473,7 @@ struct MmImportsModule
         frame.call_sib1(load_library, x86::eax);
         a.test(x86::eax, x86::eax);
         a.je(mod_failed);
+        emit_record_module();
         a.bind(have_mod);
         a.mov(x86::dword_ptr(x86::ebp, -0x24), x86::eax);  // dll_base
 
@@ -578,6 +624,7 @@ struct MmImportsModule
         frame.call_sib1(load_library, x86::eax);
         a.test(x86::eax, x86::eax);
         a.je(proc_fail);
+        emit_record_module();
         a.bind(fwd_have_mod);
         a.mov(x86::edx, x86::dword_ptr(x86::ebp, -0x2C));
         frame.call_sib2(frame.get_proc(), x86::eax, x86::edx);

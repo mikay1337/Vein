@@ -98,7 +98,45 @@ struct ManualMapRequest
   Ptr loader_release_gate{0};
   std::uint64_t loader_release_prologue{0};  // first 8 prologue bytes
   Ptr loader_release_slot{0};                // host-owned u32 NTSTATUS out
+
+  // --- M9 C4 unload bookkeeping (append-only) ---
+  // Host-owned ManualMapUnloadState block (see below): the Imports stage
+  // records every module it loaded through LoadLibraryW and the Exception
+  // stage records the RtlAddFunctionTable registration. MmUnloadModule
+  // consumes both on failure or release.
+  Ptr import_rollback_slot{0};
 };
+
+// M9 C4 (P1-2): host-owned unload bookkeeping. Lives in its own remote
+// allocation because the stub data page (and the request inside it) is freed
+// as soon as the injection thread finishes, while the state is still needed
+// when the image is released later.
+//
+// The Imports stage appends each HMODULE returned by LoadLibraryW, so the
+// unload only frees modules this injection loaded - never one the target
+// already had (FreeLibrary would drop somebody else's reference). The
+// Exception stage stores the RUNTIME_FUNCTION table it registered so the
+// unload can call RtlDeleteFunctionTable before the image goes away.
+inline constexpr std::uint32_t k_max_tracked_imports = 24;
+
+// Fixed-width on purpose: the block is host-owned and read by both sides, so
+// one layout serves x64 and x86 targets (a 32-bit HMODULE simply occupies the
+// low half of its 8-byte slot). Only the request itself uses target-width
+// pointers.
+struct ManualMapUnloadState
+{
+  std::uint32_t import_count{0};                   // entries used in `imports`
+  std::uint32_t import_overflow{0};                // loaded modules that did not fit
+  std::uint32_t exception_added{0};                // 1 == RtlAddFunctionTable succeeded
+  std::uint32_t status{0};                         // NTSTATUS of the last unload run
+  std::uint64_t exception_table{0};                // base + exception_rva
+  std::uint64_t exception_count{0};                // exception_size / sizeof(RUNTIME_FUNCTION)
+  std::uint64_t imports[k_max_tracked_imports]{};  // HMODULEs owned by this injection
+};
+// Offsets used by the shellcode that fills/consumes the block.
+inline constexpr std::uint32_t kUnloadStatusOff = 0x0C;
+inline constexpr std::uint32_t kUnloadExceptionTableOff = 0x10;
+inline constexpr std::uint32_t kUnloadImportsOff = 0x20;
 
 static_assert(offsetof(ManualMapRequest<TraitsX64>, image_base) == 0x00, "x64 req image_base");
 static_assert(offsetof(ManualMapRequest<TraitsX64>, delta) == 0x08, "x64 req delta");
@@ -138,7 +176,10 @@ static_assert(offsetof(ManualMapRequest<TraitsX64>, loader_unlock_fn) == 0xE0, "
 static_assert(offsetof(ManualMapRequest<TraitsX64>, loader_release_gate) == 0xE8, "x64 req release gate");
 static_assert(offsetof(ManualMapRequest<TraitsX64>, loader_release_prologue) == 0xF0, "x64 req release prologue");
 static_assert(offsetof(ManualMapRequest<TraitsX64>, loader_release_slot) == 0xF8, "x64 req release slot");
-static_assert(sizeof(ManualMapRequest<TraitsX64>) == 0x100, "x64 req size");
+static_assert(offsetof(ManualMapRequest<TraitsX64>, import_rollback_slot) == 0x100, "x64 req import rollback");
+static_assert(sizeof(ManualMapRequest<TraitsX64>) == 0x108, "x64 req size");
+static_assert(offsetof(ManualMapUnloadState, imports) == 0x20, "unload imports");
+static_assert(sizeof(ManualMapUnloadState) == 0xE0, "unload size");
 static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_entry) == 0x54, "x86 req loader_entry");
 static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_aux_base) == 0x58, "x86 req loader_aux_base");
 static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_aux_size) == 0x5C, "x86 req loader_aux_size");
@@ -156,6 +197,8 @@ static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_unlock_fn) == 0x8C, "
 static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_release_gate) == 0x90, "x86 req release gate");
 static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_release_prologue) == 0x98, "x86 req release prologue");
 static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_release_slot) == 0xA0, "x86 req release slot");
+static_assert(offsetof(ManualMapRequest<TraitsX86>, import_rollback_slot) == 0xA4, "x86 req import rollback");
 static_assert(sizeof(ManualMapRequest<TraitsX86>) == 0xA8, "x86 req size");
+
 
 }  // namespace vein::codegen

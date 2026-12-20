@@ -27,6 +27,7 @@
 #include "vein/codegen/manual_map_modules.hpp"
 #include "vein/codegen/manual_map_types.hpp"
 #include "vein/codegen/mm_module/release_tls_module.hpp"
+#include "vein/codegen/mm_module/unload_module.hpp"
 #include "vein/codegen/traits.hpp"
 #include "vein/loadedr/ntdll_symbols.hpp"
 #include "vein/pe/image.hpp"
@@ -328,6 +329,19 @@ auto tls_template_size(void* base, const vein::Image& image) -> std::size_t
                                     *reinterpret_cast<std::uint32_t*>(dir + 0x00));
 }
 
+// Is `pc` covered by a RUNTIME_FUNCTION table registered in THIS process?
+// x64 only: the x86 loader has no dynamic function table.
+auto lookup_function_entry(std::uintptr_t pc) -> bool
+{
+#if defined(_M_X64)
+  DWORD64 table_base = 0;
+  return ::RtlLookupFunctionEntry(pc, &table_base, nullptr) != nullptr;
+#else
+  (void)pc;
+  return false;
+#endif
+}
+
 // C3: walks the target's LdrpTlsList (node count) so a rollback can be proven
 // to return the loader list to its baseline. `head` is the &LdrpTlsList the
 // PDB resolver produced; nodes are linked by Flink/Blink at +0.
@@ -518,6 +532,84 @@ int main()
       check(result != 0, "function table registered");
       if (result == 0)
         std::printf("  status=0x%08X stage=%u\n", state.status, state.context.stage());
+    }
+  }
+
+  // ---- Imports + Exception + Unload (C4 / P1-2) --------------------------
+  // The fail fixture imports version.dll, a module the test process does not
+  // normally have loaded: the Imports stage must LoadLibraryW it, the Exception
+  // stage registers the x64 function table, and the unload stage must undo
+  // both (FreeLibrary + RtlDeleteFunctionTable), returning the process to its
+  // baseline. A pre-loaded version.dll must keep its reference (never freed).
+  {
+    std::printf("Imports/Exception unload\n");
+    auto fail_loaded = vein::Image::load_file(exe_dir() / "vein_fixture_fail.dll");
+    check(fail_loaded.success(), "fail fixture loads");
+    if (fail_loaded)
+    {
+      const auto& fail_image = fail_loaded.value();
+      auto code = build_stages<Traits, vein::codegen::MmImportsModule<Traits>, vein::codegen::MmExceptionModule<Traits>,
+                               vein::codegen::MmUnloadModule<Traits>>();
+      auto imports_fn = reinterpret_cast<StageFn>(code.addr_of("ManualMap::Imports"));
+      auto exc_fn = reinterpret_cast<StageFn>(code.addr_of("ManualMap::Exception"));
+      auto unload_fn = reinterpret_cast<StageFn>(code.addr_of("ManualMap::Unload"));
+      MappedFixture mapped(fail_image);
+      if (code.mem == nullptr || imports_fn == nullptr || exc_fn == nullptr || unload_fn == nullptr || !mapped.base)
+      {
+        check(false, "imports/exception/unload stages available");
+        ++g_failures;
+      }
+      else
+      {
+        const bool version_loaded = ::GetModuleHandleW(L"version.dll") != nullptr;
+        vein::codegen::ManualMapUnloadState unload{};
+        StageRequest<Traits> state{};
+        fill_request(state, mapped, fail_image, 0);
+        state.req.import_rollback_slot = static_cast<typename Traits::Ptr>(reinterpret_cast<std::uintptr_t>(&unload));
+
+        const auto imports_result = imports_fn(&state.req);
+        check(imports_result != 0, "imports stage resolves the fixture");
+        if (imports_result == 0)
+          std::printf("  status=0x%08X stage=%u\n", state.status, state.context.stage());
+        check(::GetModuleHandleW(L"version.dll") != nullptr, "version.dll loaded by the imports stage");
+        if (!version_loaded)
+          check(unload.import_count >= 1, "module loaded by this run is recorded");
+        else
+          check(unload.import_count == 0, "pre-loaded module is not recorded (no refcount steal)");
+
+        // Probe the first RUNTIME_FUNCTION of the mapped image: the entry point
+        // may be a leaf function without unwind info, but every table entry is
+        // covered by RtlLookupFunctionEntry once the table is registered.
+        std::uintptr_t probe_pc = 0;
+        const auto exc_dir = fail_image.directory(3);
+        if (exc_dir.valid() && exc_dir.size >= sizeof(std::uint32_t))
+          probe_pc = reinterpret_cast<std::uintptr_t>(mapped.base) +
+                     *reinterpret_cast<const std::uint32_t*>(static_cast<std::uint8_t*>(mapped.base) + exc_dir.rva);
+
+        const auto exc_result = exc_fn(&state.req);
+        check(exc_result != 0, "exception stage registers the table");
+        if constexpr (Traits::is_x64)
+        {
+          check(probe_pc != 0, "mapped image has a function table entry");
+          check(lookup_function_entry(probe_pc), "exception table registered in the process");
+          check(unload.exception_added == 1, "exception registration recorded");
+        }
+
+        const auto unload_result = unload_fn(&state.req);
+        check(unload_result == 1, "unload stage succeeds");
+        check(unload.status == 0, "unload NTSTATUS is success");
+        check(unload.import_count == 0, "recorded modules consumed");
+        check(unload.exception_added == 0, "exception registration consumed");
+        if (!version_loaded)
+          check(::GetModuleHandleW(L"version.dll") == nullptr, "version.dll freed again");
+        else
+          check(::GetModuleHandleW(L"version.dll") != nullptr, "pre-loaded module kept");
+        if constexpr (Traits::is_x64)
+          check(!lookup_function_entry(probe_pc), "exception table removed");
+
+        // Bookkeeping is consumed in place: a second run is a no-op success.
+        check(unload_fn(&state.req) == 1, "second unload run is a no-op success");
+      }
     }
   }
 

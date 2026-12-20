@@ -38,6 +38,7 @@
 #include "pe/pe.hpp"
 #include "vein/codegen/loader_types.hpp"
 #include "vein/codegen/mm_module/release_tls_module.hpp"
+#include "vein/codegen/mm_module/unload_module.hpp"
 #include "vein/codegen/manual_map_modules.hpp"
 #include "vein/codegen/manual_map_types.hpp"
 #include "vein/core/result.hpp"
@@ -763,25 +764,33 @@ auto clean_data_directories(const Image& image, const RemoteMemory& mem, std::ui
   return write_result;
 }
 
-// M9 C3 (P0-1 step 2): target-side rollback of a loader-owned TLS node.
+// Arch-independent prefix of ManualMapUnloadState (manual_map_types.hpp): the
+// host only reads these fields to decide whether a rollback run is needed.
+struct UnloadHead
+{
+  std::uint32_t import_count;
+  std::uint32_t import_overflow;
+  std::uint32_t exception_added;
+  std::uint32_t status;
+};
+static_assert(sizeof(UnloadHead) == 0x10, "unload head size");
+static_assert(offsetof(codegen::ManualMapUnloadState, status) == 0x0C, "unload status");
+
+// Deploys one target-side stage through the same execution stack as every
+// other injection stub and runs it with a host-owned request block. The
+// request lives in its own allocation (not in the stub page) because the
+// engine frees the stub region as soon as the thread finishes, while the
+// caller still needs the state the stage wrote afterwards.
 //
-// Deploys MmReleaseTlsModule through the same execution stack as every other
-// injection stub and runs it with a host-owned request block. The request
-// lives in its own allocation (not in the stub page) because the engine frees
-// the stub region as soon as the thread finishes, while the caller needs the
-// published NTSTATUS afterwards.
-//
-// Returns the NTSTATUS the target side published (0 == success) and requires
-// the stage itself to report success; a closed gate or a missing node surfaces
-// as an error instead of a silent no-op.
-template <class Traits>
-auto rollback_loader_tls_in_target(Process& process, const RemoteMemory& mem, remote::ExecutionMethod method,
-                                   const Options& options, std::uintptr_t entry, std::uintptr_t release_tls,
-                                   std::uint64_t release_prologue, std::uintptr_t ntdll_base, std::uint64_t ntdll_size)
-    -> Result<std::uint32_t>
+// `fill` populates the request and receives the address of an aligned
+// 16-byte status slot inside that block; `entry` is the module symbol to run.
+// When `status_out` is given, the status slot is read back before the block
+// is freed. Returns the stage's raw result (its own 1/0 success convention).
+template <class Traits, template <class> class Module, class Fill>
+auto run_target_stage(Process& process, const RemoteMemory& mem, remote::ExecutionMethod method, const Options& options,
+                      Fill&& fill, std::string_view entry, std::uint32_t* status_out = nullptr) -> Result<std::uint64_t>
 {
   using Req = codegen::ManualMapRequest<Traits>;
-  using Ptr = typename Traits::Ptr;
   const std::size_t req_size = sizeof(Req);
   const std::size_t status_off = (req_size + 15) & ~static_cast<std::size_t>(15);
   const std::size_t total = status_off + 16;
@@ -789,7 +798,7 @@ auto rollback_loader_tls_in_target(Process& process, const RemoteMemory& mem, re
   auto alloc =
       mem.requires_low_addresses() ? mem.allocate_low(total, PAGE_READWRITE) : mem.allocate(0, total, PAGE_READWRITE);
   if (!alloc)
-    return Result<std::uint32_t>::err(alloc.error());
+    return Result<std::uint64_t>::err(alloc.error());
   const std::uintptr_t block = alloc.value();
   struct Guard
   {
@@ -802,46 +811,94 @@ auto rollback_loader_tls_in_target(Process& process, const RemoteMemory& mem, re
   } guard{mem, block};
 
   Req req{};
-  req.loader_entry = static_cast<Ptr>(entry);
-  req.loader_release_gate = static_cast<Ptr>(release_tls);
-  req.loader_release_prologue = release_prologue;
-  req.loader_ntdll_base = static_cast<Ptr>(ntdll_base);
-  req.loader_ntdll_size = static_cast<Ptr>(ntdll_size);
-  req.loader_release_slot = static_cast<Ptr>(block + status_off);
+  fill(req, block + status_off);
   if (auto w = mem.write(block, &req, req_size); !w)
-    return Result<std::uint32_t>::err(w.error());
+    return Result<std::uint64_t>::err(w.error());
 
   remote::RemoteExecutor executor(process);
   auto outcome = executor.execute_injection(
       method, Traits::arch, options,
       [](auto& cc) {
         using T = typename std::decay_t<decltype(cc)>::TraitsType;
-        (void)cc.template emit_module<codegen::MmReleaseTlsModule<T>>();
+        (void)cc.template emit_module<Module<T>>();
       },
-      [block](const remote::RemoteExecutor::DeployInfo& info) -> Result<std::pair<std::uint64_t, std::uint64_t>> {
-        const std::uint64_t routine = info.symbol_address("ManualMap::ReleaseTls");
+      [block,
+       entry](const remote::RemoteExecutor::DeployInfo& info) -> Result<std::pair<std::uint64_t, std::uint64_t>> {
+        const std::uint64_t routine = info.symbol_address(entry);
         if (routine == 0)
-          return Result<std::pair<std::uint64_t, std::uint64_t>>::err(ErrorCode::InternalError,
-                                                                      "ManualMap::ReleaseTls symbol not emitted");
+          return Result<std::pair<std::uint64_t, std::uint64_t>>::err(
+              ErrorCode::InternalError, "target stage symbol not emitted: " + std::string(entry));
         return Result<std::pair<std::uint64_t, std::uint64_t>>::ok({routine, block});
       },
-      "ManualMap::ReleaseTls");
+      entry);
   if (!outcome)
-    return Result<std::uint32_t>::err(outcome.error());
+    return Result<std::uint64_t>::err(outcome.error());
 
+  if (status_out != nullptr)
+  {
+    std::uint32_t status = 0;
+    if (auto r = mem.read(block + status_off, &status, sizeof(status)); r)
+      *status_out = status;
+  }
+  return Result<std::uint64_t>::ok(outcome.value().result);
+}
+
+// M9 C3 (P0-1 step 2): target-side rollback of a loader-owned TLS node. Runs
+// MmReleaseTlsModule and returns the NTSTATUS it published (0 == success);
+// a closed gate or a missing node surfaces as an error, not a silent no-op.
+template <class Traits>
+auto rollback_loader_tls_in_target(Process& process, const RemoteMemory& mem, remote::ExecutionMethod method,
+                                   const Options& options, std::uintptr_t entry, std::uintptr_t release_tls,
+                                   std::uint64_t release_prologue, std::uintptr_t ntdll_base, std::uint64_t ntdll_size)
+    -> Result<std::uint32_t>
+{
   std::uint32_t status = 0xFFFFFFFFu;
-  if (auto r = mem.read(block + status_off, &status, sizeof(status)); !r)
-    return Result<std::uint32_t>::err(r.error());
-  if (outcome.value().result != 1)
+  auto ran = run_target_stage<Traits, codegen::MmReleaseTlsModule>(
+      process, mem, method, options,
+      [&](auto& req, std::uintptr_t status_slot) {
+        using Ptr = typename Traits::Ptr;
+        req.loader_entry = static_cast<Ptr>(entry);
+        req.loader_release_gate = static_cast<Ptr>(release_tls);
+        req.loader_release_prologue = release_prologue;
+        req.loader_ntdll_base = static_cast<Ptr>(ntdll_base);
+        req.loader_ntdll_size = static_cast<Ptr>(ntdll_size);
+        req.loader_release_slot = static_cast<Ptr>(status_slot);
+      },
+      "ManualMap::ReleaseTls", &status);
+  if (!ran)
+    return Result<std::uint32_t>::err(ran.error());
+  if (ran.value() != 1 || status != 0)
   {
     char text[96]{};
-    std::snprintf(text, sizeof(text), "loader TLS rollback stage failed (nt 0x%08X)", status);
+    std::snprintf(text, sizeof(text), "loader TLS rollback failed (nt 0x%08X)", status);
     return Result<std::uint32_t>::err(ErrorCode::RemoteError, text);
   }
-  if (status != 0)
+  return Result<std::uint32_t>::ok(status);
+}
+
+// M9 C4 (P1-2): undo the modules loaded by the Imports stage and the
+// RUNTIME_FUNCTION table registered by the Exception stage. `unload_block` is
+// the host-owned ManualMapUnloadState the mapping stub filled in.
+template <class Traits>
+auto unload_manual_map_in_target(Process& process, const RemoteMemory& mem, remote::ExecutionMethod method,
+                                 const Options& options, std::uintptr_t unload_block) -> Result<std::uint32_t>
+{
+  auto ran = run_target_stage<Traits, codegen::MmUnloadModule>(
+      process, mem, method, options,
+      [unload_block](auto& req, std::uintptr_t) {
+        req.import_rollback_slot = static_cast<typename Traits::Ptr>(unload_block);
+      },
+      "ManualMap::Unload");
+  if (!ran)
+    return Result<std::uint32_t>::err(ran.error());
+  // The stage publishes its NTSTATUS in the unload block itself.
+  std::uint32_t status = 0xFFFFFFFFu;
+  if (auto r = mem.read(unload_block + codegen::kUnloadStatusOff, &status, sizeof(status)); !r)
+    return Result<std::uint32_t>::err(r.error());
+  if (ran.value() != 1 || status != 0)
   {
     char text[96]{};
-    std::snprintf(text, sizeof(text), "LdrpReleaseTlsEntry failed (nt 0x%08X)", status);
+    std::snprintf(text, sizeof(text), "import/exception unload failed (nt 0x%08X)", status);
     return Result<std::uint32_t>::err(ErrorCode::RemoteError, text);
   }
   return Result<std::uint32_t>::ok(status);
@@ -1475,6 +1532,19 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     }
   }
 
+  // M9 C4: host-owned unload bookkeeping (ManualMapUnloadState). The stub
+  // records the modules it loads and the exception table it registers here;
+  // it outlives the stub page because release_image consumes it later.
+  constexpr std::size_t kUnloadBlockSize = 0x100;
+  auto unload_alloc = mem.requires_low_addresses() ? mem.allocate_low(kUnloadBlockSize, PAGE_READWRITE)
+                                                   : mem.allocate(0, kUnloadBlockSize, PAGE_READWRITE);
+  if (!unload_alloc)
+  {
+    (void)mem.free(result_slot);
+    return fail(unload_alloc.error(), MapStage::Imports);
+  }
+  std::uintptr_t unload_block = unload_alloc.value();
+
   // M9.6 loader-owned TLS: exact-build gate + dummy LDR_DATA_TABLE_ENTRY.
   // The metadata block placement was decided up front (embedded tail for a
   // PrivateAllocation, separate aux allocation for a SectionView). Write the
@@ -1562,6 +1632,8 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
           // node through it) and the release stub can be run later.
           req.loader_release_gate = static_cast<ReqPtr>(loader_rollback ? tls_probe.release_tls : 0);
           req.loader_release_prologue = loader_rollback ? tls_probe.release_prologue : 0;
+          // M9 C4: unload bookkeeping block (imports loaded / exception table).
+          req.import_rollback_slot = static_cast<ReqPtr>(unload_block);
           return true;
         };
 
@@ -1601,10 +1673,12 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
 
   // M9 C3: release the loader-owned TLS node that this image registered. Only
   // valid once the stub has finished (it owns the node until then) and only
-  // when the shared gate verified the releaser. Returns true when the node was
-  // unlinked, which makes the dummy entry and the image releasable again.
+  // when the shared gate verified the releaser. Returns true when nothing is
+  // left registered (rolled back, or never adopted).
   auto rollback_loader_tls = [&]() -> bool {
-    if (!loader_tls_owned || !loader_rollback || loader_entry == 0)
+    if (!loader_tls_owned)
+      return true;
+    if (!loader_rollback || loader_entry == 0)
       return false;
     const auto status =
         process.arch() == Arch::X64
@@ -1623,6 +1697,78 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     loader_entry_pinned = false;
     return true;
   };
+
+  // M9 C4: host-side view of the unload block (arch-independent prefix).
+  auto unload_head = [&]() -> UnloadHead {
+    UnloadHead head{};
+    if (unload_block != 0)
+      (void)mem.read(unload_block, &head, sizeof(head));
+    return head;
+  };
+
+  // Undoes imports/exception in the target. Returns true when nothing is left
+  // registered (including "nothing was ever recorded").
+  auto run_unload = [&]() -> bool {
+    if (unload_block == 0)
+      return true;
+    const auto head = unload_head();
+    if (head.import_count == 0 && head.exception_added == 0)
+      return true;
+    const auto status = process.arch() == Arch::X64
+                            ? unload_manual_map_in_target<codegen::TraitsX64>(
+                                  process, mem, remote::ExecutionMethod::NtCreateThreadEx, options, unload_block)
+                            : unload_manual_map_in_target<codegen::TraitsX86>(
+                                  process, mem, remote::ExecutionMethod::NtCreateThreadEx, options, unload_block);
+    if (!status)
+    {
+      VEIN_LOG_ERROR("import/exception unload failed: {}", status.error().message);
+      return false;
+    }
+    return true;
+  };
+
+  auto free_unload_block = [&]() {
+    if (unload_block == 0)
+      return;
+    (void)mem.free(unload_block);
+    unload_block = 0;
+  };
+
+  // Releases everything the stub left behind after a failure: imports and the
+  // exception table first (they point into the image), then the loader TLS
+  // node, then the image itself. If any rollback fails the image is kept
+  // (leaked) because freeing it would leave target references dangling.
+  auto rollback_after_stub = [&](Error& e) {
+    const bool had_unload =
+        unload_block != 0 && (unload_head().import_count != 0 || unload_head().exception_added != 0);
+    const bool had_tls = loader_tls_owned;
+    const bool unloaded = run_unload();
+    const bool tls_released = rollback_loader_tls();
+    if (!unloaded || !tls_released)
+    {
+      e.message += " (rollback incomplete; image intentionally leaked)";
+      return;
+    }
+    if (had_unload)
+      e.message += " (imports and exception table rolled back)";
+    if (had_tls)
+      e.message += " (loader-owned TLS node rolled back)";
+    free_unload_block();
+    release_dummy_page();
+    release_alloc();
+  };
+
+  // Failure after the stub ran (Protect/Cleanup passes): never free the image
+  // while target references may still point into it.
+  auto fail_after_stub = [&](Error error, MapStage stage) -> Result<InjectionResult> {
+    Error e = error;
+    if (e.stage == MapStage::None)
+      e.stage = stage;
+    rollback_after_stub(e);
+    VEIN_LOG_ERROR("ManualMap failed at stage {}: {}", map_stage_name(e.stage), e.message);
+    return Result<InjectionResult>::err(e);
+  };
+
   if (!outcome)
   {
     Error e = outcome.error();
@@ -1635,16 +1781,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     if (e.code != ErrorCode::Timeout)
     {
       (void)mem.free(result_slot);
-      // The dummy entry is detached from LdrpTlsList by the stub, so its
-      // block can always be released; only the image must stay resident when
-      // the loader's TLS node references it.
-      release_dummy_page();
-      if (!loader_tls_owned)
-        release_alloc();
-      else
-      {
-        e.message += " (loader-owned TLS adopted; image intentionally leaked)";
-      }
+      rollback_after_stub(e);
     }
     else if (loader_tls_owned)
     {
@@ -1662,17 +1799,10 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     e.nt_status = outcome.value().nt_status;
     e.win32_error = outcome.value().win32_error;
     e.stage = failed_stage;
-    // The stub finished, so a loader-owned TLS node it created can now be
-    // rolled back and the image freed. Without a verified releaser the image
-    // is intentionally leaked and the message says so.
-    if (rollback_loader_tls())
-      e.message += " (loader-owned TLS node rolled back)";
-    else if (loader_tls_owned)
-      e.message += " (loader-owned TLS adopted; image intentionally leaked)";
+    // The stub finished, so whatever it left behind (imports, exception table,
+    // loader TLS node) can be rolled back before the image is freed.
     (void)mem.free(result_slot);
-    release_dummy_page();
-    if (!loader_tls_owned)
-      release_alloc();
+    rollback_after_stub(e);
     return Result<InjectionResult>::err(e);
   }
 
@@ -1705,7 +1835,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   {
     const std::uint32_t page = 0x1000;
     if (auto pr = mem.protect(image_base, static_cast<std::size_t>(size_of_image), PAGE_READONLY); !pr)
-      return fail(pr.error(), MapStage::Protect);
+      return fail_after_stub(pr.error(), MapStage::Protect);
     for (const auto& sec : image.sections())
     {
       const std::uint64_t span = sec.virtual_size != 0 ? sec.virtual_size : sec.raw_size;
@@ -1719,14 +1849,14 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
       const std::uintptr_t addr = image_base + start;
       const std::size_t size = static_cast<std::size_t>(end - start);
       if (auto pr = mem.protect(addr, size, section_protect(sec.characteristics)); !pr)
-        return fail(pr.error(), MapStage::Protect);
+        return fail_after_stub(pr.error(), MapStage::Protect);
     }
     // Shifted-private allocations have a prefix outside the image; lock it
     // down so no staging RWX remains.
     if (shift != 0)
     {
       if (auto pr = mem.protect(alloc_base, static_cast<std::size_t>(shift), PAGE_NOACCESS); !pr)
-        return fail(pr.error(), MapStage::Protect);
+        return fail_after_stub(pr.error(), MapStage::Protect);
     }
     // Any bytes of a private allocation past SizeOfImage (page rounding and
     // the embedded metadata tail) were staged RWX; lock the remainder to RO
@@ -1739,7 +1869,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
         if (auto pr = mem.protect(alloc_base + static_cast<std::uintptr_t>(tail_start),
                                   static_cast<std::size_t>(total_size - tail_start),
                                   PAGE_READONLY); !pr)
-          return fail(pr.error(), MapStage::Protect);
+          return fail_after_stub(pr.error(), MapStage::Protect);
       }
     }
     // Embedded dummy loader entry sits in the same allocation as the image
@@ -1749,7 +1879,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     {
       if (auto pr = mem.protect(loader_aux_base, static_cast<std::size_t>(loader_aux_size),
                                 PAGE_READWRITE); !pr)
-        return fail(pr.error(), MapStage::Protect);
+        return fail_after_stub(pr.error(), MapStage::Protect);
     }
   }
 
@@ -1808,6 +1938,9 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
       result.remote_loader_aux_base = loader_aux_base;
       result.remote_loader_aux_size = static_cast<std::size_t>(loader_aux_size);
     }
+    // M9 C4: release_image uses this block to unload the imports/exception
+    // table before unmapping the image.
+    result.import_rollback_block = unload_block;
     result.module_result = static_cast<std::int64_t>(dllmain_result_value);
     VEIN_LOG("ManualMap complete: stage={} loader_tls_owned={} base=0x{:X}", map_stage_name(result.stage),
              loader_tls_owned ? 1 : 0, result.image_base_or_module);
@@ -1815,38 +1948,75 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   }
 }
 
-// M9 C3 (P0-1 step 2): undo a loader-owned TLS adoption so the image can be
-// unmapped. The node is unlinked in the target first (host-side unmapping of a
-// still-registered image would leave LdrpTlsList pointing at freed memory),
-// then the dummy entry and the image allocation are released.
-auto release_loader_owned_image(Process& process, const InjectionResult& result) -> Result<void>
+// M9 C3/C4: unload a ManualMap image before unmapping it. The order matters:
+// every target-side reference into the image must be gone first --
+//
+//   1. imports and the RUNTIME_FUNCTION table (MmUnloadModule): FreeLibrary
+//      drops dependency reference counts, RtlDeleteFunctionTable removes the
+//      unwind entries that point into the image;
+//   2. the loader-owned TLS node (MmReleaseTlsModule, C3): LdrpTlsList stores
+//      pointers to the image TLS directory;
+//   3. the dummy LDR_DATA_TABLE_ENTRY (separate SectionView block only);
+//   4. the image itself (unmap view / free allocation).
+//
+// Each step refuses to continue when it cannot verify its target-side state:
+// freeing the image while it is still registered would leave the target
+// pointing at freed memory.
+auto release_manual_map_image(Process& process, const InjectionResult& result) -> Result<void>
 {
-  if (result.loader_tls_entry == 0 || result.loader_release_tls == 0 || result.loader_ntdll_base == 0 ||
-      result.loader_ntdll_size == 0)
+  // Validate every gate up front: a refused release must leave the target
+  // (and this result) untouched, so a later call can still do the work.
+  if (result.loader_tls_owned && (result.loader_tls_entry == 0 || result.loader_release_tls == 0 ||
+                                  result.loader_ntdll_base == 0 || result.loader_ntdll_size == 0))
     return Result<void>::err(ErrorCode::Unsupported, "loader-owned TLS: rollback gate not published for this result");
 
   RemoteMemory mem(process);
   Options options{};
   options.timeout = std::chrono::milliseconds(10000);
-  const auto status =
-      process.arch() == Arch::X64
-          ? rollback_loader_tls_in_target<codegen::TraitsX64>(process, mem, remote::ExecutionMethod::NtCreateThreadEx,
-                                                              options, result.loader_tls_entry,
-                                                              result.loader_release_tls, result.loader_release_prologue,
-                                                              result.loader_ntdll_base, result.loader_ntdll_size)
-          : rollback_loader_tls_in_target<codegen::TraitsX86>(process, mem, remote::ExecutionMethod::NtCreateThreadEx,
-                                                              options, result.loader_tls_entry,
-                                                              result.loader_release_tls, result.loader_release_prologue,
-                                                              result.loader_ntdll_base, result.loader_ntdll_size);
-  if (!status)
-    return Result<void>::err(status.error());
 
-  // Node unlinked: the dummy entry is no longer referenced by the loader.
-  if (result.loader_aux_separate && result.remote_loader_aux_base != 0)
+  if (result.import_rollback_block != 0)
   {
-    if (auto f = mem.free(result.remote_loader_aux_base); !f)
+    // Only run the unload stub when the block still reports work; a block with
+    // nothing recorded is just freed.
+    UnloadHead head{};
+    if (auto r = mem.read(result.import_rollback_block, &head, sizeof(head)); !r)
+      return Result<void>::err(r.error());
+    if (head.import_count != 0 || head.exception_added != 0)
+    {
+      const auto status =
+          process.arch() == Arch::X64
+              ? unload_manual_map_in_target<codegen::TraitsX64>(process, mem, remote::ExecutionMethod::NtCreateThreadEx,
+                                                                options, result.import_rollback_block)
+              : unload_manual_map_in_target<codegen::TraitsX86>(process, mem, remote::ExecutionMethod::NtCreateThreadEx,
+                                                                options, result.import_rollback_block);
+      if (!status)
+        return Result<void>::err(status.error());
+    }
+    if (auto f = mem.free(result.import_rollback_block); !f)
       return Result<void>::err(f.error());
   }
+
+  if (result.loader_tls_owned)
+  {
+    const auto status = process.arch() == Arch::X64
+                            ? rollback_loader_tls_in_target<codegen::TraitsX64>(
+                                  process, mem, remote::ExecutionMethod::NtCreateThreadEx, options,
+                                  result.loader_tls_entry, result.loader_release_tls, result.loader_release_prologue,
+                                  result.loader_ntdll_base, result.loader_ntdll_size)
+                            : rollback_loader_tls_in_target<codegen::TraitsX86>(
+                                  process, mem, remote::ExecutionMethod::NtCreateThreadEx, options,
+                                  result.loader_tls_entry, result.loader_release_tls, result.loader_release_prologue,
+                                  result.loader_ntdll_base, result.loader_ntdll_size);
+    if (!status)
+      return Result<void>::err(status.error());
+    // Node unlinked: the dummy entry is no longer referenced by the loader.
+    if (result.loader_aux_separate && result.remote_loader_aux_base != 0)
+    {
+      if (auto f = mem.free(result.remote_loader_aux_base); !f)
+        return Result<void>::err(f.error());
+    }
+  }
+
   if (result.remote_alloc_kind == RemoteAllocKind::SectionView)
     return mem.unmap_view(result.remote_alloc_base);
   return mem.free(result.remote_alloc_base);

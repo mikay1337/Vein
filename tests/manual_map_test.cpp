@@ -895,6 +895,10 @@ void test_manual_map_dllmain_false(vein::Process& self)
   check(img.success(), "fail fixture image loads");
   if (!img)
     return;
+  // M9 C4 (P1-2): the fixture imports version.dll, which this process does
+  // not have loaded. The failed map must free it again (and must never touch a
+  // module that was already loaded).
+  const bool version_before = ::GetModuleHandleW(L"version.dll") != nullptr;
   auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
                           vein::ExecutionType::NtCreateThreadEx);
   check(!res.success(), "ManualMap(FALSE DllMain) fails");
@@ -903,6 +907,10 @@ void test_manual_map_dllmain_false(vein::Process& self)
     std::printf("    error: %s (stage %u nt 0x%08X)\n", res.error().message.c_str(),
                 static_cast<unsigned>(res.error().stage), res.error().nt_status);
     check(res.error().stage == vein::MapStage::DllMain, "failure stage == DllMain");
+    check(res.error().message.find("imports and exception table rolled back") != std::string::npos,
+          "failure message reports the import/exception rollback");
+    const bool version_after = ::GetModuleHandleW(L"version.dll") != nullptr;
+    check(version_after == version_before, "dependency loaded by Imports is freed on failure");
   }
   check(loader_lock_released(exe_dir() / "vein_fixture_native.dll"),
         "loader lock released after failed ManualMap");
