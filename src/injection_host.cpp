@@ -1147,7 +1147,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   // Set once the in-target stub reports that LdrpHandleTlsData created a
   // loader TLS node for this image. From that point LdrpTlsList references the
   // mapped image (its TLS directory/raw data), so the image must never be
-  // freed by this host (rollback is deferred, see docs/M9-FUTURE-TASKS.md).
+  // freed by this host (rollback is deferred, see P0-1 in docs/M9.md).
   bool loader_tls_owned = false;
   // Dummy loader entry block (two-path placement):
   //   * PrivateAllocation: embedded tail of the image allocation
@@ -1468,7 +1468,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     // On timeout the stub may still reference the mapped image/slot; leak
     // them (same discipline as the stub region in remote/engine.cpp). Once
     // loader-owned TLS is adopted LdrpTlsList references the image, so it is
-    // never freed here (rollback is deferred - docs/M9-FUTURE-TASKS.md).
+    // never freed here (rollback is deferred - P0-1 in docs/M9.md).
     if (e.code != ErrorCode::Timeout)
     {
       (void)mem.free(result_slot);
@@ -1520,7 +1520,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   // no longer referenced by the loader: release a separate aux allocation now
   // (an embedded tail is locked down by the Protect stage below). When
   // loader-owned TLS was adopted the image itself is referenced by
-  // LdrpTlsList and must stay resident (rollback deferred, M9-FUTURE-TASKS).
+  // LdrpTlsList and must stay resident (rollback deferred, P0-1 in docs/M9.md).
   release_dummy_page();
 
   // Protect stage (host-side): after Imports/TLS/DllMain have run, flip

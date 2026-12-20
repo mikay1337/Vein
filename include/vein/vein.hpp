@@ -90,7 +90,7 @@ struct InjectionResult
   // loader (dummy LDR_DATA_TABLE_ENTRY + gated LdrpHandleTlsData; the stub
   // nulls the LDRP_TLS_ENTRY.ModuleEntry in LdrpTlsList). The image is then
   // referenced by the target loader TLS node; `release_image` refuses such
-  // results until loader-owned TLS rollback exists (docs/M9-FUTURE-TASKS.md).
+  // results until loader-owned TLS rollback exists (P0-1 in docs/M9.md).
   //
   // Dummy-entry block placement:
   //   * SectionView: separate RW allocation that the stub detaches from

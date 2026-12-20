@@ -2,7 +2,7 @@
 //
 // This exercises the ordering that matters for loader-owned TLS: when the
 // exact-build gate matches, the stub adopts loader-owned TLS before DllMain,
-// then DllMain returns FALSE. Rollback is deferred (docs/M9-FUTURE-TASKS.md),
+// then DllMain returns FALSE. Rollback is deferred (P0-1 in docs/M9.md),
 // so the host must report an explicit error that says the image was
 // intentionally left resident, and must not crash the target or leak the
 // loader lock.

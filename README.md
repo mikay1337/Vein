@@ -535,8 +535,8 @@ everywhere until the per-build resolver lands.
   `PrivateAllocation` it is embedded in a page after the image inside the same
   allocation (`remote_alloc_base + image_shift + round_up(SizeOfImage)`) and
   reported. `release_image` refuses `loader_tls_owned` results because the
-  target `LdrpTlsList` node references the image; rollback is deferred to
-  `docs/M9-FUTURE-TASKS.md`.
+  target `LdrpTlsList` node references the image; rollback is a P0 item in
+  `docs/M9.md` (the list gains one node per injection until it lands).
 - No cloaking flags (`Options::flags`) yet — header erasing, PEB unlink,
   name scrambling, etc. are not available; unknown flag bits are rejected.
 - Internal ntdll loader APIs (`LdrpLoadDll`, `LdrpLoadDllInternal`) return
@@ -559,6 +559,6 @@ everywhere until the per-build resolver lands.
 Not part of the stable API: `vein::codegen` (asmjit module system,
 in-target PEB/export resolver, ManualMap shellcode), `vein::remote`
 (deployment/execution engine), `vein::nt` (dynamic ntdll resolver). See
-`docs/PRD.md` for the design and milestone notes (M0–M9); deferred work
-lives in `docs/M8-NOTES.md`, `docs/M9-PLAN.md`, and `docs/M9-FUTURE-TASKS.md`
-(loader-owned TLS rollback).
+`docs/PRD.md` for the design and milestone notes (M0-M9); deferred work
+lives in `docs/M8-NOTES.md` (M8 execution methods) and `docs/M9.md`
+(M9 status, design facts, and the prioritized P0-P3 backlog).

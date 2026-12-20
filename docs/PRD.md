@@ -1,6 +1,6 @@
 # PRD — Vein
 
-**Status:** v1 selesai (M0–M6); M7 selesai; M8 ditunda (`docs/M8-NOTES.md`); M9 direncanakan (`docs/M9-PLAN.md`)
+**Status:** v1 selesai (M0-M6); M7 selesai; M8 ditunda (`docs/M8-NOTES.md`); M9 selesai dengan backlog terbuka (`docs/M9.md`)
 **Branch:** `dev`
 **Tanggal:** 2026-12-18
 **Referensi:** kode legacy `Injector/` (branch `main`)
@@ -379,7 +379,7 @@ berlebih.
 | Imports | Normal + delay import via resolver target; tangani ordinal; validasi batas IAT | Terimplementasi (M4) |
 | Delayed imports | Normalisasi descriptor VA-based → RVA-based host-side, lalu walk in-target | Terimplementasi (M4) |
 | SEH support | x64: `RtlAddFunctionTable`; x86: registrasi frame-based SEH/`RtlAddVectoredExceptionHandler` yang tervalidasi | x64 terimplementasi (M4); x86 frame-based SEH tervalidasi test `seh_probe_value` (M9.7) |
-| TLS initialization | Loader-owned: `LdrpHandleTlsData` pada entry ter-link ke loader list + `LdrpTlsList`, callback dijalankan eksplisit | Manual per-thread terimplementasi (M4); loader-owned sukses terimplementasi (M9.6, gate exact-build + fallback manual, dua jalur penempatan metadata). Rollback TLS loader-owned ditunda terpisah — `docs/M9-FUTURE-TASKS.md` |
+| TLS initialization | Loader-owned: `LdrpHandleTlsData` pada dummy entry yang tidak di-link ke `PEB->Ldr`, node `LdrpTlsList` + callback eksplisit | Manual per-thread terimplementasi (M4); loader-owned sukses terimplementasi (M9.6, gate exact-build/PDB + fallback manual, dua jalur penempatan metadata). Rollback TLS loader-owned belum ada dan menjadi **P0-1** di `docs/M9.md` |
 | Security cookie initialization | Regenerasi `__security_cookie` yang selaras dan tulis ke VA-nya; perbarui field LoadConfig | Terimplementasi (M4) |
 | Loader lock | Pegang `LdrpLoaderLock`/`RtlAcquireLoaderLock` selama tahap yang menyentuh loader state (imports/TLS/entry), lepas sebelum return | Terimplementasi (M9.4): `LdrLockLoaderLock`/`LdrUnlockLoaderLock` dipegang sebelum Imports, dilepas di epilogue |
 | Shift image | Geser seluruh citra termap (`base + shift`) dengan relokasi diterapkan terhadap base tergeser; berguna untuk menghindari tabrakan alamat | Terimplementasi (M9.3): alokasi+copy dengan prefix `PAGE_NOACCESS` |
@@ -519,7 +519,7 @@ Keputusan kunci:
 | M6 | Hardening: stress test, failure-path test, dokumentasi akhir | Kriteria penerimaan terpenuhi |
 | M7 | Metode injeksi loader: `LoadLibraryExW` (flag), `LdrLoadDll`; internal `LdrpLoadDll`/`LdrpLoadDllInternal` ter-gate | Integration test loader |
 | M8 | Metode eksekusi tambahan: `QueueUserAPC`, `SetWindowsHookEx`, `KernelCallback`, `FakeVEH` — **ditunda** (WIP di branch `wip/m8-execution-methods`, lihat `docs/M8-NOTES.md`) | Integration test eksekusi baru |
-| M9 | Fitur ManualMap tambahan: section mapping, loader lock, shift image, clean data directories, TLS loader-owned (jalur sukses; rollback ditunda — `docs/M9-FUTURE-TASKS.md`), SEH x86 — **selesai (M9.0–M9.8)** | Integration test ManualMap lanjutan |
+| M9 | Fitur ManualMap tambahan: section mapping, loader lock, shift image, clean data directories, TLS loader-owned (jalur sukses; rollback = P0-1 di `docs/M9.md`), SEH x86 - **selesai (M9.0-M9.8)** | Integration test ManualMap lanjutan |
 
 ---
 
@@ -535,7 +535,7 @@ Keputusan kunci:
 | API internal ntdll (`LdrpLoadDll`, `LdrpLoadDllInternal`, `LdrpHandleTlsData`) berubah antar build Windows | RVA/signature salah → crash target | Gate TimeDateStamp ntdll target + validasi prologue; fallback manual/error eksplisit; tidak pernah menebak alamat |
 | Metode eksekusi non-thread (`SetWindowsHookEx`, `KernelCallback`, `FakeVEH`) bergantung GUI-thread / undocumented callback / exception terpicu | Hang, proses target mati, atau stub UAF | Prasyarat terverifikasi sebelum trigger; timeout + quarantine (tidak free) pada keraguan; uji terisolasi per metode |
 | Clean data directories / shift image menyentuh citra setelah DllMain | Merusak IAT/tabel exception yang sudah terdaftar | Jalankan setelah Protect; jangan sentuh direktori yang masih direferensikan runtime; verifikasi fixture |
-| Rollback TLS loader-owned setelah `LdrpHandleTlsData` berhasil | Dangling pointer di `PEB->Ldr`/`LdrpTlsList` atau double-free | Ditunda sebagai tugas lanjutan (`docs/M9-FUTURE-TASKS.md`); sementara hasil loader-owned tidak boleh di-release dan kegagalan pasca-TLS me-leak eksplisit |
+| Rollback TLS loader-owned setelah `LdrpHandleTlsData` berhasil | Dangling pointer di `PEB->Ldr`/`LdrpTlsList` atau double-free; `LdrpTlsList` bertambah satu node per injeksi | **P0-1** di `docs/M9.md`; sampai selesai hasil loader-owned tidak boleh di-release dan kegagalan pasca-TLS me-leak eksplisit |
 
 ---
 
