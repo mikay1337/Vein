@@ -17,6 +17,9 @@ ditunda ke `docs/M9-FUTURE-TASKS.md`).
 - Prinsip tetap: tidak menebak alamat/RVA ntdll internal; semua akses
   undocumented harus di-gate identitas build target (TimeDateStamp +
   SizeOfImage + machine + validasi prologue) dengan fallback/error eksplisit.
+  Sejak M9.7, RVA internal diresolusi dari PDB target
+  (`vein::loadedr::resolve_ntdll_tls_symbols`, lihat §4.5) alih-alih hanya
+  dari tabel exact-build; gate identitas build + prologue tetap wajib.
 - Disiplin timeout/lifetime M3/M7 wajib diperluas ke semua resource baru
   (view section, prefix shift, loader entry/name, TLS entry) — timeout tidak
   boleh free apa pun yang mungkin masih direferensikan thread target.
@@ -225,7 +228,24 @@ Rekomendasi awal (bisa diubah sebelum implementasi dimulai):
 
 - Gate per-build: baca identitas ntdll target (TimeDateStamp, SizeOfImage,
   machine) dan cocokkan dengan tabel exact-build; validasi prologue byte
-  sebelum memanggil. Tidak pernah menebak RVA. Catatan implementasi M9.6:
+  sebelum memanggil. Tidak pernah menebak RVA.
+  **Update M9.7:** resolusi RVA tidak lagi mengandalkan tabel exact-build
+  sebagai jalur utama. `vein::loadedr::resolve_ntdll_tls_symbols`
+  (`src/loadedr/ntdll_symbols.cpp`) membaca record CodeView `RSDS` dari
+  header ntdll target di memori, mengambil PDB yang cocok (cache lokal
+  `%LOCALAPPDATA%\Vein\symbols`, fallback ke symbol server Microsoft), lalu
+  mem-parse dengan `pdbview` (pepdb, `thirdparty/pepdb`) untuk memperoleh
+  `LdrpHandleTlsData` dan `LdrpTlsList`. Ini berlaku untuk build apa pun yang
+  PDB-nya dipublikasikan, termasuk build yang belum pernah di-spike.
+  Tabel exact-build kini **fallback legacy** untuk host tanpa akses simbol.
+  Gate prologue byte di stub tetap dipertahankan sebagai verifikasi akhir:
+  RVA dari PDB tidak pernah dipercaya begitu saja.
+  Detail yang harus ditangani resolver: ntdll x86 memakai PDB bernama
+  `wntdll.pdb` (bukan `ntdll.pdb`) dan simbol internalnya ter-dekorasi
+  (`_LdrpHandleTlsData@4`, `_LdrpTlsList`) karena stdcall, sedangkan x64 tidak
+  berdekorasi. Nama cocok bila sama persis, `_<name>`, atau
+  `_<name>@<digits>`. Hasil resolusi di-cache per identitas PDB (GUID + age)
+  di memori agar injeksi berulang tidak menyentuh symbol server lagi. Catatan implementasi M9.6:
   ntdll x86 dimulai dengan `push imm32` yang immediate-nya di-relocate saat
   load (on-disk != in-memory), jadi gate x86 memvalidasi 4 byte pertama
   (`6a 70 ...`/`6a 68 ...`) saja; x64 memvalidasi 8 byte penuh (RIP-relative,
@@ -357,7 +377,11 @@ residu RWX, tidak ada handle leak; commit di `dev`.
   masih dibaca runtime/loader; verifikasi fixture dan pertahankan yang tidak
   aman.
 - **LdrpHandleTlsData/struktur loader**: undocumented, berubah antar build;
-  wajib tabel build exact x64+x86, validasi prologue, fallback/error eksplisit.
+  RVA diresolusi dari PDB target (pepdb/pdbview) dengan tabel exact-build
+  sebagai fallback, dan gate prologue byte tetap wajib sebelum dipanggil.
+  Risikonya bergeser dari "build tidak dikenal" ke "PDB tidak tersedia /
+  tidak cocok": host offline atau tanpa symbol path jatuh ke tabel legacy,
+  dan build di luar tabel itu memakai jalur TLS manual.
 - **Lifetime loader entry**: unlink/rollback saat DllMain FALSE, release
   helper, dan timeout leak; jangan tinggalkan list target menunjuk memory
   yang sudah di-free. Sementara ini rollback TLS ditunda: hasil loader-owned

@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "vein/core/result.hpp"
+#include "vein/loadedr/ntdll_symbols.hpp"
 #include "vein/nt/ntdll.hpp"
 #include "vein/process/memory.hpp"
 #include "vein/process/process.hpp"
@@ -118,6 +119,65 @@ bool test_rejects_bad_inputs()
   return true;
 }
 
+// PDB-based internal ntdll symbol resolution. The resolver is best-effort: it
+// may legitimately fail (offline host, no PDB), so the only hard assertions are
+// the invariants that must hold either way. When it does resolve, the two RVAs
+// must match the symbols the loader-owned TLS path expects: the handler inside
+// ntdll, the list head inside ntdll's data, with the handler's in-memory
+// prologue readable.
+bool test_ntdll_symbol_resolution()
+{
+  auto process = vein::Process::open(::GetCurrentProcessId());
+  if (!process)
+    return false;
+  vein::RemoteMemory memory(process.value());
+
+  const auto ntdll_base = reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(L"ntdll.dll"));
+  if (ntdll_base == 0)
+    return false;
+
+  const auto* dos = reinterpret_cast<const std::uint8_t*>(ntdll_base);
+  const auto e_lfanew = *reinterpret_cast<const std::uint32_t*>(dos + 0x3C);
+  const auto* nt = dos + e_lfanew;
+  const std::uint32_t size_of_image = *reinterpret_cast<const std::uint32_t*>(nt + 24 + 0x38);
+  if (size_of_image == 0)
+    return false;
+
+  const auto resolved = vein::loadedr::resolve_ntdll_tls_symbols(process.value(), memory, ntdll_base, size_of_image);
+
+  if (resolved.handle_tls_rva == 0 && resolved.tls_list_rva == 0)
+  {
+    // Unresolved. Require the report to be consistent: nothing half-resolved.
+    std::printf("  ntdll symbols unresolved (no PDB access) - manual TLS fallback\n");
+    return resolved.handle_prologue == 0;
+  }
+
+  if (resolved.handle_tls_rva == 0 || resolved.tls_list_rva == 0)
+    return false;
+  if (resolved.handle_tls_rva >= size_of_image || resolved.tls_list_rva >= size_of_image)
+    return false;
+  if (resolved.handle_prologue == 0)
+    return false;
+  if (resolved.pdb_name.empty())
+    return false;
+
+  // The prologue must be the bytes actually sitting at the resolved RVA.
+  std::uint64_t actual = 0;
+  if (!memory.read(ntdll_base + resolved.handle_tls_rva, &actual, sizeof(actual)))
+    return false;
+  if (actual != resolved.handle_prologue)
+    return false;
+
+  // The list head must be a readable, non-zero LIST_ENTRY link.
+  std::uintptr_t link = 0;
+  if (!memory.read(ntdll_base + resolved.tls_list_rva, &link, sizeof(link)) || link == 0)
+    return false;
+
+  std::printf("  ntdll symbols: handle=0x%X list=0x%X pdb=%s age=%u\n", resolved.handle_tls_rva, resolved.tls_list_rva,
+              resolved.pdb_name.c_str(), resolved.pdb_age);
+  return true;
+}
+
 bool test_handle_raii()
 {
   HANDLE raw = ::OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, ::GetCurrentProcessId());
@@ -145,6 +205,7 @@ int main()
   run("test_ntdll_resolver", &test_ntdll_resolver);
   run("test_process_and_snapshot", &test_process_and_snapshot);
   run("test_rejects_bad_inputs", &test_rejects_bad_inputs);
+  run("test_ntdll_symbol_resolution", &test_ntdll_symbol_resolution);
   run("test_handle_raii", &test_handle_raii);
   if (!ok)
   {

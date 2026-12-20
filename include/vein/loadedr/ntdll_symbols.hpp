@@ -1,0 +1,97 @@
+#pragma once
+
+// PDB-based resolution of internal ntdll symbols (loader-owned TLS).
+//
+// The loader-owned TLS path needs two symbols that ntdll never exports:
+//   * LdrpHandleTlsData - builds the TLS block/node for a module
+//   * LdrpTlsList       - the loader's LDRP_TLS_ENTRY list head
+//
+// Historically these were a hard-coded table of (TimeDateStamp, SizeOfImage,
+// Machine) -> RVA for two exact builds we had spiked. That table only covers
+// the machine it was spiked on. This module replaces it with a PDB lookup
+// driven by the symbol server, so any build with a published PDB resolves:
+//
+//   1. read the target ntdll's CodeView `RSDS` record (GUID + age) and the
+//      PDB file name from the in-memory PE headers (Debug directory),
+//   2. look the PDB up in a local symbol cache, falling back to the public
+//      Microsoft symbol server (`srv*<cache>*https://msdl.microsoft.com/...`),
+//   3. parse it with pdbview (pepdb) and read the two symbol RVAs.
+//
+// Everything here is host-side and read-only; nothing is written into the
+// target. Resolution failing is not an error: the caller falls back to the
+// manual TLS path (the stub's in-target gate re-validates whatever RVA we
+// hand it, so a wrong symbol can never be executed).
+//
+// When VEIN_ENABLE_PEPDB=0 the whole thing compiles to "unresolvable" and the
+// caller uses the legacy behaviour.
+
+#include <cstdint>
+#include <string>
+
+#include "vein/core/arch.hpp"
+#include "vein/process/process.hpp"
+
+namespace vein
+{
+class RemoteMemory;
+}
+
+namespace vein::loadedr
+{
+
+// Internal ntdll symbols the loader-owned TLS path needs.
+struct NtdllTlsSymbols
+{
+  // RVA of LdrpHandleTlsData within the ntdll image.
+  std::uint32_t handle_tls_rva{0};
+  // RVA of the LdrpTlsList head (a LIST_ENTRY / LDRP_TLS_ENTRY sentinel).
+  std::uint32_t tls_list_rva{0};
+  // First bytes of the handler as they appear in memory, used by the stub's
+  // in-target gate. Zero when the bytes could not be read.
+  std::uint64_t handle_prologue{0};
+  // PDB identity that produced the RVAs (diagnostics only).
+  std::string pdb_name{};
+  std::uint32_t pdb_age{0};
+  std::uint32_t pdb_signature{0};
+};
+
+// Where the PDB came from and how it was found.
+enum class PdbSource : std::uint8_t
+{
+  None = 0,
+  MemoryImage,   // parsed out of a .pdb already in the target
+  LocalCache,    // found in the symbol cache directory
+  SymbolServer,  // downloaded from the public symbol server
+};
+
+struct NtdllPdbInfo
+{
+  std::string pdb_name{};
+  std::uint32_t signature{0};
+  std::uint32_t age{0};
+  std::uint8_t guid[16]{};
+  PdbSource source{PdbSource::None};
+  std::string pdb_path{};
+};
+
+// Reads the PDB identity (debug directory RSDS) from the target ntdll image.
+// `ntdll_base` is the target's ntdll load address, `ntdll_size` its
+// SizeOfImage. Returns false when the image has no readable CodeView record.
+auto read_ntdll_pdb_info(Process& process, const RemoteMemory& mem, std::uintptr_t ntdll_base, std::uint64_t ntdll_size)
+    -> bool;
+
+// Resolves the internal ntdll TLS symbols for the target.
+//
+// Search order: VEIN_NT_SYMBOL_PATH / _NT_SYMBOL_PATH cache (if set) ->
+// %LOCALAPPDATA%\Vein\symbols -> the Microsoft symbol server.
+auto resolve_ntdll_tls_symbols(Process& process, const RemoteMemory& mem, std::uintptr_t ntdll_base,
+                               std::uint64_t ntdll_size) -> NtdllTlsSymbols;
+
+// The cache directory used for symbol downloads (created on demand).
+auto symbol_cache_dir() -> std::string;
+
+// Explicit symbol path (mirrors the debugger convention:
+// "cache*server" / "srv*..."), else the environment.
+auto symbol_path() -> std::string;
+
+}  // namespace vein::loadedr

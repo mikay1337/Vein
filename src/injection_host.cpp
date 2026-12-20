@@ -40,6 +40,7 @@
 #include "vein/codegen/manual_map_modules.hpp"
 #include "vein/codegen/manual_map_types.hpp"
 #include "vein/core/result.hpp"
+#include "vein/loadedr/ntdll_symbols.hpp"
 #include "vein/nt/ntdll.hpp"
 #include "vein/pe/image.hpp"
 #include "vein/process/memory.hpp"
@@ -77,9 +78,11 @@ auto rva_to_offset(const Image& image, std::uint32_t rva) -> std::uint64_t
 }
 
 // ----- M9.6 loader-owned TLS helpers ---------------------------------------
-// Exact-build gate table. Only builds whose ntdll identity AND verified
-// prologue bytes match are eligible to call the undocumented internal
-// LdrpHandleTlsData; everything else falls back to the manual TLS path.
+// Exact-build fallback table. Primary resolution is PDB-based
+// (vein::loadedr::resolve_ntdll_tls_symbols); this table only covers hosts
+// with no symbol access (offline machine, no PDB cache) and was verified in
+// the M9.6 spike. The in-target gate still validates the prologue bytes, so a
+// stale/wrong RVA here can never be executed.
 struct LoaderTlsBuild
 {
   Arch arch;
@@ -87,7 +90,7 @@ struct LoaderTlsBuild
   std::uint32_t size_of_image;
   std::uint16_t machine;
   std::uint32_t handle_tls_rva;
-  const char* prologue_hex;  // first 8 bytes of LdrpHandleTlsData
+  const char* prologue_hex;    // first 8 bytes of LdrpHandleTlsData
   std::uint32_t tls_list_rva;  // &LdrpTlsList (LDRP_TLS_ENTRY list head)
 };
 
@@ -121,8 +124,8 @@ auto parse_hex8(const char* hex) -> std::uint64_t
 
 // Reads a NUL-terminated (or at most max_chars) UTF-16 module name from a
 // remote UNICODE_STRING at `unicode_addr` into an ASCII lowercase buffer.
-auto read_base_module_name(const RemoteMemory& mem, std::uintptr_t unicode_addr,
-                           std::uint32_t name_field_off, char* out, std::size_t cap) -> bool
+auto read_base_module_name(const RemoteMemory& mem, std::uintptr_t unicode_addr, std::uint32_t name_field_off,
+                           char* out, std::size_t cap) -> bool
 {
   std::uint16_t len = 0;
   std::uintptr_t buffer = 0;
@@ -155,7 +158,8 @@ auto read_base_module_name(const RemoteMemory& mem, std::uintptr_t unicode_addr,
 // target PEB and remote memory; validates the exact-build gate. Works for
 // x64 host->x64 target, x64 host->x86 target (WOW64 PEB32) and x86 host->x86
 // target. x86 host->x64 target cannot address the 64-bit PEB and returns false
-// (manual TLS fallback).
+// (manual TLS fallback). Symbol RVAs come from the target's own PDB when it
+// can be located; otherwise the exact-build table is used.
 struct LoaderTlsProbe
 {
   std::uintptr_t ntdll_base{0};
@@ -283,12 +287,34 @@ auto probe_loader_tls(Process& process, const RemoteMemory& mem) -> LoaderTlsPro
   if (!opt64 && machine != 0x014C)
     return result;
 
+  // Primary: resolve the two internal symbols from the target's own PDB
+  // (symbol server / local cache). This works on any build with a published
+  // PDB, unlike the legacy exact-build table below which only covers the
+  // builds we spiked. The same in-target gate still validates the prologue.
+  {
+    const auto resolved = loadedr::resolve_ntdll_tls_symbols(process, mem, base, ntdll_size);
+    if (resolved.handle_tls_rva != 0 && resolved.tls_list_rva != 0 && resolved.handle_tls_rva < ntdll_size &&
+        resolved.tls_list_rva < ntdll_size)
+    {
+      std::uintptr_t list_head = 0;
+      if (auto r = mem.read(base + resolved.tls_list_rva, &list_head, is64 ? 8u : 4u); r && list_head != 0)
+      {
+        result.ntdll_base = base;
+        result.ntdll_size = ntdll_size;
+        result.handle_tls = base + resolved.handle_tls_rva;
+        result.handle_prologue = resolved.handle_prologue;
+        result.tls_list = base + resolved.tls_list_rva;
+        return result;
+      }
+    }
+  }
+
+  // Legacy fallback: exact-build table (covers hosts with no symbol access).
   for (const auto& build : kLoaderTlsBuilds)
   {
     if (build.arch != process.arch())
       continue;
-    if (build.time_date_stamp != time_date_stamp || build.size_of_image != ntdll_size ||
-        build.machine != machine)
+    if (build.time_date_stamp != time_date_stamp || build.size_of_image != ntdll_size || build.machine != machine)
       continue;
     if (build.handle_tls_rva >= ntdll_size)
       continue;
@@ -561,8 +587,8 @@ auto rounded_image_shift(std::uint32_t image_shift) -> std::uint64_t
 // x86-host -> x64-target combination is deliberately excluded: the WOW64
 // NtMapViewOfSection pointer-width path is not verified, so it uses the copy
 // fallback per the M9 plan.
-auto try_section_view(const Image& image, const Process& process, const RemoteMemory& mem,
-                      std::size_t size_of_image, std::uintptr_t& out_base) -> bool
+auto try_section_view(const Image& image, const Process& process, const RemoteMemory& mem, std::size_t size_of_image,
+                      std::uintptr_t& out_base) -> bool
 {
   if (image.source_path().empty())
     return false;
@@ -573,9 +599,9 @@ auto try_section_view(const Image& image, const Process& process, const RemoteMe
   if (!ntdll.valid() || ntdll.create_section == nullptr || ntdll.map_view_of_section == nullptr)
     return false;
 
-  HANDLE file = ::CreateFileW(image.source_path().c_str(), GENERIC_READ,
-                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-                              FILE_ATTRIBUTE_NORMAL, nullptr);
+  HANDLE file =
+      ::CreateFileW(image.source_path().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (file == INVALID_HANDLE_VALUE)
     return false;
 

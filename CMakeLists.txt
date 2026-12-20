@@ -15,6 +15,10 @@ set(BUILD_SHARED_LIBS OFF)
 option(VEIN_BUILD_TESTS "Build Vein tests" ON)
 option(VEIN_USE_SYSTEM_ASMJIT "Use system asmjit instead of FetchContent" OFF)
 option(VEIN_ENABLE_LOG "Compile in the VEIN_LOG* user log macros (std::format)" ON)
+# pdbview (vendored pepdb): resolves internal ntdll symbols from PDB files.
+# ON by default because the loader-owned TLS path needs it; set OFF to build
+# Vein with the legacy hard-coded gate table only.
+option(VEIN_ENABLE_PEPDB "Vendor pepdb for PDB-based ntdll symbol resolution" ON)
 
 # asmjit: repo has no releases/tags; pin to a known-good master commit below.
 if(NOT VEIN_USE_SYSTEM_ASMJIT)
@@ -28,6 +32,9 @@ if(NOT VEIN_USE_SYSTEM_ASMJIT)
 else()
   find_package(asmjit REQUIRED)
 endif()
+
+# Vendored thirdparty dependencies (pepdb/pdbview when VEIN_ENABLE_PEPDB).
+add_subdirectory(thirdparty)
 
 add_library(vein STATIC)
 add_library(vein::vein ALIAS vein)
@@ -43,6 +50,7 @@ target_sources(
     src/process/snapshot.cpp
     src/vein.cpp
     src/injection_host.cpp
+    src/loadedr/ntdll_symbols.cpp
     src/codegen/compiler.cpp
     src/remote/deployment.cpp
     src/remote/engine.cpp
@@ -56,6 +64,16 @@ target_include_directories(
 )
 
 target_link_libraries(vein PUBLIC asmjit::asmjit)
+
+# PDB-based ntdll symbol resolution (loader-owned TLS). A static archive does
+# not absorb its dependencies, so this must be PUBLIC: every consumer of
+# vein.lib links pdbview too (and gets its include dirs from the interface).
+if(VEIN_ENABLE_PEPDB)
+  target_link_libraries(vein PUBLIC pdbview::pdbview)
+  target_compile_definitions(vein PUBLIC VEIN_ENABLE_PEPDB=1)
+else()
+  target_compile_definitions(vein PUBLIC VEIN_ENABLE_PEPDB=0)
+endif()
 
 # VEIN_ENABLE_LOG is PUBLIC because its value changes the meaning of the
 # VEIN_LOG* macros in include/vein/core/options.hpp: the library and every

@@ -58,9 +58,32 @@ Configure presets: `x64`, `x86`, `clangd` (Ninja + clang-cl, writes
   32-bit build.
 
 Options: `-DVEIN_BUILD_TESTS=ON` (default), `-DVEIN_USE_SYSTEM_ASMJIT=ON`
-to use a system asmjit instead of the pinned FetchContent copy, and
+to use a system asmjit instead of the pinned FetchContent copy,
 `-DVEIN_ENABLE_LOG=ON` (default) to compile in the `VEIN_LOG*` macros
-(`-DVEIN_ENABLE_LOG=OFF` compiles them out as no-ops).
+(`-DVEIN_ENABLE_LOG=OFF` compiles them out as no-ops), and
+`-DVEIN_ENABLE_PEPDB=ON` (default) to build the vendored `thirdparty/pepdb`
+(`pdbview`) used for PDB-based resolution of internal ntdll symbols.
+
+### PDB-based ntdll symbol resolution
+
+The loader-owned TLS path needs `LdrpHandleTlsData` and `LdrpTlsList`, which
+ntdll never exports. Vein resolves them from the *target's* PDB instead of a
+hard-coded RVA table:
+
+1. read the CodeView `RSDS` record (GUID + age + PDB name) from the target
+   ntdll headers,
+2. look the PDB up in the local cache, else download it from the Microsoft
+   symbol server,
+3. parse it with `pdbview` (vendored pepdb) and read both RVAs.
+
+The in-target stub still re-validates the handler's prologue bytes before
+calling it, so a bad resolution can never be executed - it falls back to the
+manual TLS path. The exact-build table in `src/injection_host.cpp` is the
+fallback for hosts with no symbol access.
+
+Cache/search path come from `VEIN_NT_SYMBOL_PATH`, else `_NT_SYMBOL_PATH`,
+else `srv*%LOCALAPPDATA%\Vein\symbols*https://msdl.microsoft.com/download/symbols`.
+Once a PDB is cached, resolution is offline and takes no network round trip.
 
 Linking from CMake:
 
