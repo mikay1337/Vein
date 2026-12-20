@@ -458,6 +458,126 @@ void test_manual_map_same_arch(vein::Process& self)
   }
 }
 
+// --- ThreadHijack victim ---------------------------------------------------
+// The executor's hijack pass 0 only considers threads in user mode (Ready /
+// Running), so the victim must be RUNNING user code, not sitting in a wait.
+// A volatile increment loop is the canonical shape (see execution_test.cpp).
+struct HijackSpinner
+{
+  volatile std::uint32_t ticks = 0;
+  volatile std::uint32_t stop = 0;
+  const char* name = nullptr;
+};
+
+DWORD WINAPI hijack_spinner_proc(LPVOID param)
+{
+  auto* spin = static_cast<HijackSpinner*>(param);
+  // `name` is intentionally untouched here: if the hijack restores the
+  // context correctly this thread keeps running this loop, and the test only
+  // reads `ticks`.
+  std::uint32_t local = 0;
+  while (spin->stop == 0)
+  {
+    ++local;
+    spin->ticks = local;
+  }
+  return local;
+}
+
+// ManualMap executed through ThreadHijack instead of NtCreateThreadEx: the
+// pipeline runs on a redirected victim thread, which must be restored to its
+// original instruction pointer afterwards (the stub jumps back itself).
+void test_manual_map_thread_hijack(vein::Process& self, bool under_loader_lock)
+{
+  std::printf("[manualmap] ThreadHijack%s\n", under_loader_lock ? " (RunUnderLdrLock)" : "");
+
+  const auto path = exe_dir() / "vein_fixture_native.dll";
+  auto img = vein::Image::load_file(path);
+  check(img.success(), "hijack fixture image loads");
+  if (!img)
+    return;
+
+  HijackSpinner spin{};
+  HANDLE thread = ::CreateThread(nullptr, 0, &hijack_spinner_proc, &spin, 0, nullptr);
+  check(thread != nullptr, "hijack victim thread created");
+  if (thread == nullptr)
+    return;
+  // Let the spinner settle into the loop before the hijack picks it.
+  ::Sleep(150);
+
+  vein::Options opts{};
+  // The full ManualMap pipeline runs inside the victim: give it more headroom
+  // than the 5s routine default (imports + TLS + DllMain).
+  opts.timeout = std::chrono::milliseconds(10000);
+  if (under_loader_lock)
+    opts.options = vein::make_options(vein::ManualMapOptions::RunUnderLdrLock);
+
+  const std::uint32_t ticks_before = spin.ticks;
+
+  auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
+                          vein::ExecutionType::ThreadHijack, opts);
+  check(res.success(), "ManualMap(ThreadHijack) inject succeeds");
+  if (!res)
+  {
+    std::printf("    error: %s (code %u nt 0x%08X stage %u)\n", res.error().message.c_str(),
+                static_cast<unsigned>(res.error().code), res.error().nt_status,
+                static_cast<unsigned>(res.error().stage));
+    // Do not assert on the mapped image when the pipeline failed; just stop
+    // the victim and bail out.
+    spin.stop = 1;
+    ::WaitForSingleObject(thread, 5000);
+    ::CloseHandle(thread);
+    return;
+  }
+
+  const std::uintptr_t base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
+  check(base != 0, "hijack: image base non-null");
+  check(res.value().stage == vein::MapStage::Done, "hijack: stage == Done");
+  check(res.value().module_result != 0, "hijack: DllMain BOOL readback non-zero");
+
+  const std::uint32_t magic_rva = resolve_export_rva(img.value(), "magic_value");
+  if (magic_rva != 0)
+    check(reinterpret_cast<FnU32>(base + magic_rva)() == 0x4D414749u,
+          "hijack: magic_value() == 0x4D414749 (reloc/imports ok)");
+  const std::uint32_t tag_rva = resolve_export_rva(img.value(), "dllmain_tag_value");
+  if (tag_rva != 0)
+    check(reinterpret_cast<FnU32>(base + tag_rva)() == 0xD11A11u,
+          "hijack: DllMain ran on the redirected thread");
+  const std::uint32_t tls_rva = resolve_export_rva(img.value(), "tls_cb_ran_value");
+  if (tls_rva != 0)
+    check(reinterpret_cast<FnU32>(base + tls_rva)() == 1, "hijack: TLS callback ran");
+
+  // The hijack must hand the victim back to its original code: a restored
+  // context keeps incrementing the spinner. This is what ThreadHijack adds
+  // over NtCreateThreadEx and is the whole point of the test.
+  ::Sleep(100);
+  const std::uint32_t ticks_after = spin.ticks;
+  check(ticks_after != ticks_before, "hijack: victim thread resumed its original loop");
+  check(::WaitForSingleObject(thread, 0) == WAIT_TIMEOUT, "hijack: victim thread is still alive");
+
+  check(loader_lock_released(exe_dir() / "vein_fixture_native.dll"),
+        under_loader_lock ? "hijack: loader lock released (RunUnderLdrLock)"
+                          : "hijack: loader lock released");
+
+  spin.stop = 1;
+  ::WaitForSingleObject(thread, 5000);
+  ::CloseHandle(thread);
+
+  // Release discipline matches the NtCreateThreadEx path: loader-owned TLS
+  // results are refused, everything else unmaps cleanly.
+  if (res.value().loader_tls_owned)
+  {
+    const auto rel = vein::release_image(self, res.value());
+    check(!rel.success() && rel.error().code == vein::ErrorCode::Unsupported,
+          "hijack: release_image refuses loader-owned TLS result");
+  }
+  else
+  {
+    check(vein::release_image(self, res.value()).success(),
+          "hijack: release_image succeeds");
+  }
+}
+
 bool range_has_no_rwx(std::uintptr_t base, std::size_t size)
 {
   std::uintptr_t addr = base;
@@ -1267,6 +1387,11 @@ int main(int argc, char** argv)
     test_manual_map_same_arch(self.value());
   if (only == "mmf" || only.empty())
     test_manual_map_dllmain_false(self.value());
+  if (only == "mmhijack" || only.empty())
+  {
+    test_manual_map_thread_hijack(self.value(), false);
+    test_manual_map_thread_hijack(self.value(), true);
+  }
   if (only == "mmft" || only.empty())
     test_manual_map_dllmain_false_tls(self.value());
   if (only == "fallback" || only.empty())
