@@ -18,11 +18,11 @@ and `asmjit`.
 # Presets (CMakePresets.json):
 cmake --preset x64
 cmake --build --preset x64-release
-ctest --preset x64-release              # 6/6
+ctest --preset x64-release              # 7/7
 
 cmake --preset x86
 cmake --build --preset x86-release
-ctest --preset x86-release              # 6/6
+ctest --preset x86-release              # 7/7
 
 # Or configure + build + test in one go:
 cmake --workflow --preset x64-release
@@ -520,23 +520,31 @@ everywhere until the per-build resolver lands.
 
 - ManualMap TLS is **injection-thread scoped** on the manual path: the stub
   installs the TLS block in the executing thread's slot, runs callbacks +
-  `DllMain`, then clears the slot and frees the block. When the target ntdll
-  matches a verified build (exact-build gate: `TimeDateStamp` + `SizeOfImage`
-  + `Machine` + handler prologue), the stub instead adopts loader-owned TLS
-  via a gated `LdrpHandleTlsData`, so mapped-image `__declspec(thread)`
-  variables work for threads created after the injection too. The
-  `loader_tls_owned` result flag reports which path was used.
+  `DllMain`, then clears the slot and frees the block. When the internal
+  `LdrpHandleTlsData` / `LdrpTlsList` symbols can be resolved from the
+  target's PDB (fallback: the exact-build table) and their prologues verify,
+  the stub instead adopts loader-owned TLS via a gated `LdrpHandleTlsData`,
+  so mapped-image `__declspec(thread)` variables work for threads created
+  after the injection too. The `loader_tls_owned` result flag reports which
+  path was used.
 - Loader-owned TLS uses a host-allocated dummy `LDR_DATA_TABLE_ENTRY` that is
   never linked into `PEB->Ldr`: the stub passes it to the gated
-  `LdrpHandleTlsData`, then walks `LdrpTlsList` and nulls the matching node's
-  `ModuleEntry`, so the dummy page can be freed before `inject` returns. For a
-  `SectionView` the page is a separate RW allocation that is freed and not
-  reported (`remote_loader_aux_base` / `remote_loader_aux_size` are 0); for a
-  `PrivateAllocation` it is embedded in a page after the image inside the same
-  allocation (`remote_alloc_base + image_shift + round_up(SizeOfImage)`) and
-  reported. `release_image` refuses `loader_tls_owned` results because the
-  target `LdrpTlsList` node references the image; rollback is a P0 item in
-  `docs/M9.md` (the list gains one node per injection until it lands).
+  `LdrpHandleTlsData`, then walks `LdrpTlsList` to find the node the loader
+  created for it. What happens to that node depends on the rollback gate:
+  - When `LdrpReleaseTlsEntry` was resolved from the same PDB and both
+    prologues verified (`loader_tls_rollback_available`), the node's
+    `ModuleEntry` is kept (the loader's releaser locates the node through
+    it), the dummy page stays resident and is reported in
+    `remote_loader_aux_base` / `remote_loader_aux_size`, and
+    `release_image` unlinks the node with the loader's own helper before
+    unmapping the image.
+  - Without that gate the stub nulls `ModuleEntry`, the dummy page is freed
+    before `inject` returns (a `SectionView` block is then not reported), and
+    `release_image` refuses a `loader_tls_owned` result because the node
+    cannot be unlinked safely.
+  The dummy block placement is `SectionView` -> separate RW allocation, or
+  `PrivateAllocation` -> embedded in a page after the image inside the same
+  allocation (`remote_alloc_base + image_shift + round_up(SizeOfImage)`).
 - No cloaking flags (`Options::flags`) yet — header erasing, PEB unlink,
   name scrambling, etc. are not available; unknown flag bits are rejected.
 - Internal ntdll loader APIs (`LdrpLoadDll`, `LdrpLoadDllInternal`) return
@@ -561,4 +569,10 @@ in-target PEB/export resolver, ManualMap shellcode), `vein::remote`
 (deployment/execution engine), `vein::nt` (dynamic ntdll resolver). See
 `docs/PRD.md` for the design and milestone notes (M0-M9); deferred work
 lives in `docs/M8-NOTES.md` (M8 execution methods) and `docs/M9.md`
-(M9 status, design facts, and the prioritized P0-P3 backlog).
+(M9 status, design facts, and the closed P0-P3 backlog with its accepted
+risks).
+
+## License
+
+MIT - see [`LICENSE`](LICENSE). Vendored and fetched third-party components
+(pepdb, asmjit) keep their own licenses.
