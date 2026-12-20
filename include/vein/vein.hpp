@@ -117,6 +117,23 @@ struct InjectionResult
   // is closed or the symbol is unavailable).
   std::uint32_t loader_handle_tls_rva{0};
   std::uint32_t loader_release_tls_rva{0};
+  // Appended in M9 C3 (P0-1 step 2): everything `release_image` needs to roll
+  // the loader-owned TLS node back in the target BEFORE unmapping the image.
+  // All zero unless `loader_tls_owned && loader_tls_rollback_available`.
+  //
+  // `loader_tls_entry` is the dummy LDR_DATA_TABLE_ENTRY the target loader node
+  // still references (LDRP_TLS_ENTRY.ModuleEntry). The mapping stub deliberately
+  // keeps that field intact on the rollback path, because LdrpReleaseTlsEntry
+  // locates the node *by* it; the dummy block is therefore kept resident and is
+  // reported in `remote_loader_aux_*` (embedded in the image allocation, or a
+  // separate allocation when `loader_aux_separate` is true).
+  std::uintptr_t loader_tls_entry{0};
+  std::uintptr_t loader_release_tls{0};      // verified &LdrpReleaseTlsEntry
+  std::uint64_t loader_release_prologue{0};  // prologue bytes the stub re-checks
+  std::uintptr_t loader_ntdll_base{0};
+  std::uint64_t loader_ntdll_size{0};
+  std::uintptr_t loader_release_slot{0};  // host-owned u32 NTSTATUS out
+  bool loader_aux_separate{false};        // dummy block is its own allocation
 };
 
 // Releases the ManualMap image described by `result` (NtUnmapViewOfSection

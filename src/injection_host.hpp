@@ -28,4 +28,9 @@ enum class LoaderKind : std::uint8_t
 auto inject_loader(Process& process, const Image& image, LoaderKind kind, remote::ExecutionMethod method,
                    const Options& options) -> Result<InjectionResult>;
 
+// M9 C3: target-side rollback of a loader-owned TLS node, then release of the
+// dummy entry + image allocation. Used by vein::release_image for results with
+// loader_tls_owned set.
+auto release_loader_owned_image(Process& process, const InjectionResult& result) -> Result<void>;
+
 }  // namespace vein::detail

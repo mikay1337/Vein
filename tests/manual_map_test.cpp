@@ -23,7 +23,9 @@
 #include <string>
 #include <vector>
 
+#include "vein/loadedr/ntdll_symbols.hpp"
 #include "vein/pe/image.hpp"
+#include "vein/process/memory.hpp"
 #include "vein/process/process.hpp"
 #include "vein/remote/engine.hpp"
 #include "vein/vein.hpp"
@@ -87,6 +89,40 @@ auto exe_dir() -> std::filesystem::path
 
 using FnU32 = std::uint32_t(__stdcall*)();
 using FnU64 = std::uint64_t(__stdcall*)();
+
+// M9 C3: the target's LdrpTlsList head, resolved from this process's ntdll
+// PDB (0 when the symbol is unavailable). Nodes are chained by Flink at +0,
+// so the head's node count is the direct measure of loader TLS registrations.
+auto loader_tls_list_head() -> std::uintptr_t
+{
+  auto process = vein::Process::open(::GetCurrentProcessId());
+  if (!process)
+    return 0;
+  vein::RemoteMemory mem(process.value());
+  const auto base = reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(L"ntdll.dll"));
+  if (base == 0)
+    return 0;
+  const auto* dos = reinterpret_cast<const std::uint8_t*>(base);
+  const auto e_lfanew = *reinterpret_cast<const std::uint32_t*>(dos + 0x3C);
+  const auto size_of_image = *reinterpret_cast<const std::uint32_t*>(dos + e_lfanew + 24 + 0x38);
+  const auto sym = vein::loadedr::resolve_ntdll_tls_symbols(process.value(), mem, base, size_of_image);
+  return sym.tls_list_rva == 0 ? 0 : base + sym.tls_list_rva;
+}
+
+auto tls_node_count(std::uintptr_t head) -> int
+{
+  if (head == 0)
+    return -1;
+  const std::uintptr_t* entry = reinterpret_cast<const std::uintptr_t*>(head);
+  std::uintptr_t node = entry[0];  // Flink
+  int count = 0;
+  while (node != head && count < 4096)
+  {
+    ++count;
+    node = *reinterpret_cast<const std::uintptr_t*>(node);
+  }
+  return count;
+}
 
 auto loader_lock_released(const std::filesystem::path& path) -> bool;
 
@@ -291,6 +327,9 @@ void test_manual_map_same_arch(vein::Process& self)
   check(img.success(), "fixture image loads");
   if (!img)
     return;
+  // C3: baseline LdrpTlsList node count before this image registers a node.
+  const auto tls_head = loader_tls_list_head();
+  const int tls_baseline = tls_node_count(tls_head);
   auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
                           vein::ExecutionType::NtCreateThreadEx);
   check(res.success(), "ManualMap inject succeeds");
@@ -445,20 +484,41 @@ void test_manual_map_same_arch(vein::Process& self)
       std::printf("    note: loader TLS rollback gate closed (no releaser symbol)\n");
       check(res.value().loader_release_tls_rva == 0, "C2: closed gate reports no releaser RVA");
     }
-    check(res.value().remote_loader_aux_base == 0,
-          "SectionView: freed dummy entry is not reported");
-    check(res.value().remote_loader_aux_size == 0,
-          "SectionView: freed dummy entry reports no size");
-    // Rollback deferred: the loader TLS node references the image itself.
+    // C3: the rollback gate keeps the dummy entry resident (the loader node
+    // references it) and reports it, so release_image can unlink the node.
+    check(res.value().remote_loader_aux_base != 0, "SectionView: resident dummy entry is reported");
+    check(res.value().remote_loader_aux_size != 0, "SectionView: resident dummy entry reports a size");
+    check(res.value().loader_aux_separate, "SectionView: dummy entry is a separate allocation");
+    check(res.value().loader_tls_entry != 0, "C3: dummy loader entry published");
+    check(res.value().loader_release_tls != 0, "C3: verified releaser published");
+    if (tls_baseline >= 0)
+      check(tls_node_count(tls_head) == tls_baseline + 1, "C3: image registered one LdrpTlsList node");
+
+    // A result whose gate fields are missing cannot be rolled back safely:
+    // release_image must refuse instead of unmapping a registered image.
+    {
+      auto gate_less = res.value();
+      gate_less.loader_release_tls = 0;
+      const auto refused = vein::release_image(self, gate_less);
+      check(!refused.success() && refused.error().code == vein::ErrorCode::Unsupported,
+            "release_image refuses a loader-owned result without a published gate");
+      MEMORY_BASIC_INFORMATION resident{};
+      const bool still_mapped =
+          ::VirtualQuery(reinterpret_cast<void*>(base), &resident, sizeof(resident)) != 0 && resident.State != MEM_FREE;
+      check(still_mapped, "refused release leaves the registered image mapped");
+    }
+
+    // release_image must roll the node back in the target, then unmap.
     const auto rel = vein::release_image(self, res.value());
-    check(!rel.success(), "release_image refuses loader-owned TLS result");
+    check(rel.success(), "release_image rolls back loader-owned TLS result");
     if (!rel.success())
-      check(rel.error().code == vein::ErrorCode::Unsupported,
-            "release refusal is ErrorCode::Unsupported");
+      std::printf("    release error: %s\n", rel.error().message.c_str());
+    if (tls_baseline >= 0)
+      check(tls_node_count(tls_head) == tls_baseline, "C3: LdrpTlsList back to baseline after release");
     MEMORY_BASIC_INFORMATION still{};
-    const bool resident = ::VirtualQuery(reinterpret_cast<void*>(base), &still, sizeof(still)) != 0 &&
-                          still.State != MEM_FREE;
-    check(resident, "loader-owned image stays mapped (rollback deferred)");
+    const bool released =
+        ::VirtualQuery(reinterpret_cast<void*>(base), &still, sizeof(still)) == 0 || still.State == MEM_FREE;
+    check(released, "loader-owned image unmapped after rollback");
   }
   else
   {
@@ -578,17 +638,14 @@ void test_manual_map_thread_hijack(vein::Process& self, bool under_loader_lock)
   ::CloseHandle(thread);
 
   // Release discipline matches the NtCreateThreadEx path: loader-owned TLS
-  // results are refused, everything else unmaps cleanly.
+  // is rolled back in-target first, everything else unmaps cleanly.
   if (res.value().loader_tls_owned)
   {
-    const auto rel = vein::release_image(self, res.value());
-    check(!rel.success() && rel.error().code == vein::ErrorCode::Unsupported,
-          "hijack: release_image refuses loader-owned TLS result");
+    check(vein::release_image(self, res.value()).success(), "hijack: release_image rolls back loader-owned TLS result");
   }
   else
   {
-    check(vein::release_image(self, res.value()).success(),
-          "hijack: release_image succeeds");
+    check(vein::release_image(self, res.value()).success(), "hijack: release_image succeeds");
   }
 }
 
@@ -679,8 +736,8 @@ void test_manual_map_copy_fallback(vein::Process& self)
     }
     check(range_has_no_rwx(base, res.value().remote_alloc_size),
           "fallback allocation has no RWX pages (including tail)");
-    const auto rel = vein::release_image(self, res.value());
-    check(!rel.success(), "fallback release_image refuses loader-owned TLS result");
+    check(vein::release_image(self, res.value()).success(),
+          "fallback release_image rolls back loader-owned TLS result");
   }
   else
   {
@@ -777,19 +834,18 @@ void test_manual_map_shift(vein::Process& self, std::uint32_t requested_shift, s
 
   if (res.value().loader_tls_owned)
   {
-    const auto rel = vein::release_image(self, res.value());
-    check(!rel.success(), "shifted release_image refuses loader-owned TLS result");
-    MEMORY_BASIC_INFORMATION still{};
-    const bool resident = ::VirtualQuery(reinterpret_cast<void*>(alloc_base), &still, sizeof(still)) != 0 &&
-                          still.State != MEM_FREE;
-    check(resident, "shifted loader-owned image stays mapped (rollback deferred)");
+    check(vein::release_image(self, res.value()).success(), "shifted release_image rolls back loader-owned TLS result");
+    MEMORY_BASIC_INFORMATION after{};
+    const bool released =
+        ::VirtualQuery(reinterpret_cast<void*>(alloc_base), &after, sizeof(after)) == 0 || after.State == MEM_FREE;
+    check(released, "shifted loader-owned image unmapped after rollback");
   }
   else
   {
     check(vein::release_image(self, res.value()).success(), "shifted release_image succeeds");
     MEMORY_BASIC_INFORMATION after{};
-    const bool released = ::VirtualQuery(reinterpret_cast<void*>(alloc_base), &after, sizeof(after)) == 0 ||
-                          after.State == MEM_FREE;
+    const bool released =
+        ::VirtualQuery(reinterpret_cast<void*>(alloc_base), &after, sizeof(after)) == 0 || after.State == MEM_FREE;
     check(released, "shifted allocation released");
   }
 }
@@ -852,33 +908,44 @@ void test_manual_map_dllmain_false(vein::Process& self)
         "loader lock released after failed ManualMap");
 }
 
-// M9.6: DllMain FALSE with a TLS directory. When loader-owned TLS was adopted
-// before the failing DllMain, rollback is deferred, so the host must return an
-// explicit error that names the intentional leak, keep the loader lock free,
-// and not corrupt the target.
+// M9.6/M9 C3: DllMain FALSE with a TLS directory. Loader-owned TLS is adopted
+// before the failing DllMain, so the host must undo it: with a verified
+// releaser the node is rolled back and the image freed (LdrpTlsList returns to
+// baseline); without one the message must name the intentional leak. Either
+// way the loader lock stays free and the target stays healthy.
 void test_manual_map_dllmain_false_tls(vein::Process& self)
 {
-  std::printf("[manualmap] DllMain FALSE with TLS (loader-owned leak-safe error)\n");
+  std::printf("[manualmap] DllMain FALSE with TLS (rollback on failure)\n");
   const auto path = exe_dir() / "vein_fixture_fail_tls.dll";
   auto img = vein::Image::load_file(path);
   check(img.success(), "fail-tls fixture image loads");
   if (!img)
     return;
-  auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
-                          vein::ExecutionType::NtCreateThreadEx);
+  const auto tls_head = loader_tls_list_head();
+  const int baseline = tls_node_count(tls_head);
+  auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
   check(!res.success(), "ManualMap(FALSE DllMain + TLS) fails");
   if (res)
     return;
   const auto& err = res.error();
-  std::printf("    error: %s (stage %u nt 0x%08X)\n", err.message.c_str(),
-              static_cast<unsigned>(err.stage), err.nt_status);
+  std::printf("    error: %s (stage %u nt 0x%08X)\n", err.message.c_str(), static_cast<unsigned>(err.stage),
+              err.nt_status);
   check(err.stage == vein::MapStage::DllMain, "failure stage == DllMain (TLS fixture)");
-  // The message must say the image was intentionally left resident; that is
-  // the documented behaviour until rollback lands.
-  check(err.message.find("loader-owned TLS adopted") != std::string::npos,
-        "failure message names the intentional loader-owned TLS leak");
-  check(loader_lock_released(exe_dir() / "vein_fixture_native.dll"),
-        "loader lock released after failed TLS ManualMap");
+  const bool rolled_back = err.message.find("loader-owned TLS node rolled back") != std::string::npos;
+  const bool leaked = err.message.find("loader-owned TLS adopted") != std::string::npos;
+  check(rolled_back || leaked, "failure message names the loader-owned TLS outcome");
+  if (rolled_back && baseline >= 0)
+    check(tls_node_count(tls_head) == baseline, "C3: failed map leaves LdrpTlsList at baseline");
+  check(loader_lock_released(exe_dir() / "vein_fixture_native.dll"), "loader lock released after failed TLS ManualMap");
+  // The target must still be healthy: a normal load into this process works
+  // (the fail fixture itself returns FALSE from DllMain, so use the healthy one).
+  auto healthy = vein::Image::load_file(exe_dir() / "vein_fixture_native.dll");
+  if (healthy)
+  {
+    auto lib =
+        vein::inject(self, healthy.value(), vein::InjectionType::LoadLibraryX, vein::ExecutionType::NtCreateThreadEx);
+    check(lib.success(), "LoadLibraryW still works after rolled-back failure");
+  }
 }
 
 void test_manual_map_seh(vein::Process& self)
@@ -929,9 +996,7 @@ void test_manual_map_seh(vein::Process& self)
     // released by this host (rollback for loader-owned TLS is deferred).
     if (res.value().loader_tls_owned)
     {
-      const auto rel = vein::release_image(self, res.value());
-      check(!rel.success() && rel.error().code == vein::ErrorCode::Unsupported,
-            "SEH mapped image release refused for loader-owned TLS");
+      check(vein::release_image(self, res.value()).success(), "SEH mapped image rolls back loader-owned TLS");
     }
     else if (vein::release_image(self, res.value()).success())
     {

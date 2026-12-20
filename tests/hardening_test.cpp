@@ -94,6 +94,7 @@ void test_stress(vein::Process& self, int iterations)
   const DWORD handles_before = handle_count();
   int ok_count = 0;
   int released = 0;
+  int rollback_failed = 0;
   int loader_owned = 0;
   for (int i = 0; i < iterations; ++i)
   {
@@ -106,26 +107,25 @@ void test_stress(vein::Process& self, int iterations)
     }
     ++ok_count;
     if (res.value().loader_tls_owned)
-    {
-      // M9.6 loader-owned TLS: the image is referenced by the target loader
-      // lists, so this host must NOT release it (rollback deferred). Assert
-      // the refusal is explicit instead of silently unmapping.
       ++loader_owned;
-      const auto rel = vein::release_image(self, res.value());
-      if (!rel.success() && rel.error().code == vein::ErrorCode::Unsupported)
-        ++released;
-    }
-    else if (vein::release_image(self, res.value()).success())
-    {
+    // M9 C3: every result is released. Loader-owned results first roll the
+    // LdrpTlsList node back in the target; a refusal here would now be a real
+    // regression (the gate published everything rollback needs), so count it
+    // separately instead of accepting it.
+    const auto rel = vein::release_image(self, res.value());
+    if (rel.success())
       ++released;
+    else if (res.value().loader_tls_owned)
+    {
+      ++rollback_failed;
+      std::printf("    iter %d rollback failed: %s\n", i, rel.error().message.c_str());
     }
   }
   check(ok_count == iterations, "stress iterations all succeeded");
-  // Every result is either released (manual TLS) or explicitly refused
-  // (loader-owned TLS, rollback deferred) - never silently mishandled.
-  check(released == iterations, "every stress result is released or refused explicitly");
+  check(rollback_failed == 0, "every loader-owned result rolled back");
+  check(released == iterations, "every stress result is released");
   if (loader_owned > 0)
-    std::printf("    loader-owned TLS results: %d (release refused, rollback deferred)\n", loader_owned);
+    std::printf("    loader-owned TLS results: %d (released after rollback)\n", loader_owned);
   const DWORD handles_after = handle_count();
   std::printf("    handles before=%lu after=%lu\n", handles_before, handles_after);
   check(handles_after <= handles_before + 4, "no handle leak beyond transient noise");
