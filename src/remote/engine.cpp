@@ -2,12 +2,15 @@
 
 #include <Windows.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <optional>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "vein/codegen/compiler.hpp"
 #include "vein/codegen/execution_modules.hpp"
@@ -20,6 +23,7 @@
 #include "vein/process/snapshot.hpp"
 #include "vein/remote/context.hpp"
 #include "vein/remote/deployment.hpp"
+#include "vein/remote/thread_select.hpp"
 
 namespace vein::remote
 {
@@ -332,6 +336,20 @@ struct Impl
     return address >= begin && address < begin + region.size;
   }
 
+  // The hijacked RIP must be committed executable memory in the target: a
+  // value sampled mid-transition may point at kernel space or an unbacked
+  // address, and redirecting it would corrupt the thread's return path.
+  static auto executable_in_target(Process& process, std::uint64_t ip) -> bool
+  {
+    if (ip > std::numeric_limits<std::uintptr_t>::max())
+      return false;
+    MEMORY_BASIC_INFORMATION mbi{};
+    const auto address = static_cast<std::uintptr_t>(ip);
+    if (::VirtualQueryEx(process.handle(), reinterpret_cast<LPCVOID>(address), &mbi, sizeof(mbi)) == 0)
+      return false;
+    return mbi.State == MEM_COMMIT && detail::is_executable_protect(mbi.Protect);
+  }
+
   static auto run_thread_create(Process& process, const RemoteMemory& mem, const Deployed& deployed,
                                 const Options& options) -> Result<ExecutionOutcome>
   {
@@ -365,61 +383,72 @@ struct Impl
       -> Result<ExecutionOutcome>
   {
     const std::uint32_t self_tid = ::GetCurrentThreadId();
-    auto snapshot = ProcessesSnapshot::capture();
-    if (!snapshot)
-      return Result<ExecutionOutcome>::err(snapshot.error());
-    const ProcessSnapshotInfo* info = snapshot.value().find_process(process.pid());
-    if (info == nullptr)
-      return Result<ExecutionOutcome>::err(ErrorCode::ProcessNotFound, "target pid not in snapshot");
-
     HANDLE thread = nullptr;
     std::uint32_t chosen_tid = 0;
     std::uint64_t original_ip = 0;
 
-    // Candidate passes, best first:
-    //   pass 0: threads in user mode (Ready/Running per snapshot state) --
-    //           their RIP is a genuine user-mode instruction pointer and a
-    //           hijack redirect takes effect immediately on resume.
-    //   pass 1: any other thread we can suspend (fallback; RIP may be a
-    //           kernel-wait return path, so the redirect is best-effort).
-    // KTHREAD_STATE: 0 Initialized, 1 Ready, 2 Running, 3 Standby,
-    // 4 Terminated, 5 Waiting, 6 Transition, 7 DeferredReady.
-    auto try_pick = [&](bool user_mode_only) -> bool {
+    // Snapshot sampling can miss every usable candidate (thread states churn
+    // between the query and the suspend), so retry a few times before giving
+    // up. Candidates are ranked (thread_select.hpp): running user code first,
+    // then user-mode waits, then kernel waits; suspended threads never qualify
+    // because one ResumeThread could not wake them.
+    constexpr int kSnapshotAttempts = 3;
+    for (int attempt = 0; attempt < kSnapshotAttempts && thread == nullptr; ++attempt)
+    {
+      auto snapshot = ProcessesSnapshot::capture();
+      if (!snapshot)
+        return Result<ExecutionOutcome>::err(snapshot.error());
+      const ProcessSnapshotInfo* info = snapshot.value().find_process(process.pid());
+      if (info == nullptr)
+        return Result<ExecutionOutcome>::err(ErrorCode::ProcessNotFound, "target pid not in snapshot");
+
+      std::vector<const ThreadSnapshotInfo*> ranked;
+      ranked.reserve(info->threads.size());
       for (const auto& t : info->threads)
       {
         if (t.tid == self_tid || t.tid == 0)
           continue;
-        const bool user_mode = (t.thread_state == 1 || t.thread_state == 2 || t.thread_state == 7);
-        if (user_mode_only && !user_mode)
+        if (detail::hijack_candidate_score(t.thread_state, t.wait_reason, t.start_address) == 0)
           continue;
+        ranked.push_back(&t);
+      }
+      std::stable_sort(ranked.begin(), ranked.end(), [](const ThreadSnapshotInfo* a, const ThreadSnapshotInfo* b) {
+        return detail::hijack_candidate_score(a->thread_state, a->wait_reason, a->start_address) >
+               detail::hijack_candidate_score(b->thread_state, b->wait_reason, b->start_address);
+      });
+
+      for (const ThreadSnapshotInfo* candidate_info : ranked)
+      {
         HANDLE candidate = ::OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT |
                                             THREAD_QUERY_INFORMATION,
-                                        FALSE, t.tid);
+                                        FALSE, candidate_info->tid);
         if (candidate == nullptr)
           continue;
-        if (::SuspendThread(candidate) == static_cast<DWORD>(-1))
+        const DWORD previous = ::SuspendThread(candidate);
+        if (previous == static_cast<DWORD>(-1) ||
+            !detail::accept_hijack_candidate(static_cast<std::uint32_t>(previous)))
         {
+          // Already suspended (or unreadable): restore its count and skip.
+          if (previous != static_cast<DWORD>(-1))
+            ::ResumeThread(candidate);
           ::CloseHandle(candidate);
           continue;
         }
         auto ip = get_instruction_pointer(candidate);
-        if (!ip || in_region(deployed.region, *ip))
+        if (!ip || in_region(deployed.region, *ip) || !executable_in_target(process, *ip))
         {
           ::ResumeThread(candidate);
           ::CloseHandle(candidate);
           continue;
         }
         thread = candidate;
-        chosen_tid = t.tid;
+        chosen_tid = candidate_info->tid;
         original_ip = *ip;
-        return true;
+        break;
       }
-      return false;
-    };
-
-    (void)try_pick(true);
-    if (thread == nullptr)
-      (void)try_pick(false);
+      if (thread == nullptr && attempt + 1 < kSnapshotAttempts)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
 
     if (thread == nullptr)
       return Result<ExecutionOutcome>::err(ErrorCode::RemoteError, "no hijackable thread found");
