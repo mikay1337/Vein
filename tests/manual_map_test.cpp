@@ -48,6 +48,20 @@ DWORD WINAPI tls_thread_proc(LPVOID param)
   return 0;
 }
 
+// Function-local `thread_local std::string` probe: fresh thread only.
+struct TlsStringProbe
+{
+  const char* (*fn)() = nullptr;
+  std::string value;
+};
+
+DWORD WINAPI tls_string_thread_proc(LPVOID param)
+{
+  auto* probe = static_cast<TlsStringProbe*>(param);
+  probe->value = probe->fn();
+  return 0;
+}
+
 void check(bool cond, const char* what)
 {
   if (cond)
@@ -334,6 +348,40 @@ void test_manual_map_same_arch(vein::Process& self)
     }
   }
 
+  // Function-local static std::string: dynamic init inside the mapped image,
+  // readable from the injecting thread after ManualMap returns.
+  const std::uint32_t static_str_rva = resolve_export_rva(img.value(), "static_string_inside_fn");
+  if (res.value().loader_tls_owned && static_str_rva != 0)
+  {
+    const auto fn = reinterpret_cast<const char* (*)()>(base + static_str_rva);
+    const std::string got = fn() ? fn() : "";
+    if (got != "static-inside-fn")
+      std::printf("    static_string_inside_fn=%s\n", got.c_str());
+    check(got == "static-inside-fn",
+          "static std::string inside fn has initial value");
+  }
+
+  // Function-local thread_local std::string: only a thread created after the
+  // injection has the loader TLS block, so probe it on a fresh thread.
+  const std::uint32_t tls_str_rva = resolve_export_rva(img.value(), "thread_local_string_inside_fn");
+  if (res.value().loader_tls_owned && tls_str_rva != 0)
+  {
+    TlsStringProbe probe{};
+    probe.fn = reinterpret_cast<const char* (*)()>(base + tls_str_rva);
+    HANDLE thread = ::CreateThread(nullptr, 0, &tls_string_thread_proc, &probe, 0, nullptr);
+    check(thread != nullptr, "post-injection TLS string thread created");
+    if (thread != nullptr)
+    {
+      check(::WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0,
+            "post-injection TLS string thread finished");
+      ::CloseHandle(thread);
+      if (probe.value != "tls-inside-fn")
+        std::printf("    thread_local_string_inside_fn=%s\n", probe.value.c_str());
+      check(probe.value == "tls-inside-fn",
+            "thread_local std::string inside fn has initial value on new thread");
+    }
+  }
+
   // M9 section mapping default for file-backed images.
   check(res.value().remote_alloc_kind == vein::RemoteAllocKind::SectionView,
         "file-backed ManualMap uses SectionView");
@@ -377,22 +425,17 @@ void test_manual_map_same_arch(vein::Process& self)
   check(loader_lock_released(exe_dir() / "vein_fixture_native.dll"),
         "loader lock released after successful ManualMap");
 
-  // M9.6 two-path placement: a SectionView cannot be extended, so loader
-  // metadata (when adopted) lives in a separate RW allocation.
+  // M9.6 dummy-entry lifecycle: a SectionView cannot be extended, so the dummy
+  // LDR_DATA_TABLE_ENTRY lives in a separate RW block. The stub detaches it
+  // from LdrpTlsList and the host frees it before returning, so the result must
+  // NOT hand out that (now dangling) address for a SectionView.
   if (res.value().loader_tls_owned)
   {
-    check(res.value().remote_loader_aux_base != 0, "loader-owned TLS: aux block recorded");
-    check(res.value().remote_loader_aux_base != res.value().remote_alloc_base,
-          "SectionView keeps loader metadata in a separate allocation");
-    check(res.value().remote_loader_aux_size != 0, "SectionView aux block has a size");
-    MEMORY_BASIC_INFORMATION aux{};
-    if (::VirtualQuery(reinterpret_cast<void*>(res.value().remote_loader_aux_base), &aux, sizeof(aux)) != 0)
-    {
-      check(aux.Type == MEM_PRIVATE, "separate aux block is a private allocation");
-      check((aux.Protect & 0xFF) == PAGE_READWRITE, "separate aux block is PAGE_READWRITE");
-      check((aux.Protect & 0xFF) != PAGE_EXECUTE_READWRITE, "separate aux block is not RWX");
-    }
-    // Rollback deferred: loader lists reference the image and the aux block.
+    check(res.value().remote_loader_aux_base == 0,
+          "SectionView: freed dummy entry is not reported");
+    check(res.value().remote_loader_aux_size == 0,
+          "SectionView: freed dummy entry reports no size");
+    // Rollback deferred: the loader TLS node references the image itself.
     const auto rel = vein::release_image(self, res.value());
     check(!rel.success(), "release_image refuses loader-owned TLS result");
     if (!rel.success())
@@ -696,8 +739,8 @@ void test_manual_map_dllmain_false_tls(vein::Process& self)
   std::printf("    error: %s (stage %u nt 0x%08X)\n", err.message.c_str(),
               static_cast<unsigned>(err.stage), err.nt_status);
   check(err.stage == vein::MapStage::DllMain, "failure stage == DllMain (TLS fixture)");
-  // The message must say the image/entry were intentionally left resident;
-  // that is the documented behaviour until rollback lands.
+  // The message must say the image was intentionally left resident; that is
+  // the documented behaviour until rollback lands.
   check(err.message.find("loader-owned TLS adopted") != std::string::npos,
         "failure message names the intentional loader-owned TLS leak");
   check(loader_lock_released(exe_dir() / "vein_fixture_native.dll"),

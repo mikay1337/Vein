@@ -9,6 +9,7 @@
 #include <Windows.h>
 
 #include <cstdint>
+#include <string>
 
 namespace
 {
@@ -71,6 +72,23 @@ extern "C" __declspec(dllexport) std::uint64_t __stdcall self_addr_value()
 extern "C" __declspec(dllexport) std::uintptr_t __stdcall dllmain_reserved_value()
 {
   return g_dllmain_reserved;
+}
+
+// Function-local `static std::string`: one process-wide instance with dynamic
+// initialization (.CRT$XCU / thread-safe guard) inside the mapped image.
+extern "C" __declspec(dllexport) const char* __stdcall static_string_inside_fn()
+{
+  static std::string value = "static-inside-fn";
+  return value.c_str();
+}
+
+// Function-local `thread_local std::string`: one instance per thread with
+// dynamic TLS initialization. Only a thread created after the injection gets
+// the loader TLS block, so the test calls this from a fresh thread only.
+extern "C" __declspec(dllexport) const char* __stdcall thread_local_string_inside_fn()
+{
+  thread_local std::string value = "tls-inside-fn";
+  return value.c_str();
 }
 
 // M9 SEH probe: raises a private software exception and returns a tag from

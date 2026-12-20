@@ -230,6 +230,120 @@ bool test_resolver_runtime_probe()
 #endif
 }
 
+// Import-resolver regression probe: kernel32 forwards some exports to API-set
+// modules (e.g. SleepConditionVariableSRW -> api-ms-win-core-synch-l1-2-0).
+// Those API-set names are NOT entries in PEB->Ldr, so GetProcAddress's
+// forwarder path must fall back to LoadLibraryW instead of returning 0.
+// This is the exact path an import walker takes for a forwarding import.
+#if defined(_M_X64) || defined(_M_IX86)
+
+template <class Traits>
+bool probe_resolver_forwarder_apiset()
+{
+  vein::codegen::Compiler<Traits> cc;
+  (void)cc.emit_module<vein::codegen::FindModuleByNameModule<Traits>>();
+  (void)cc.emit_module<vein::codegen::FindExportModule<Traits>>();
+  (void)cc.emit_module<vein::codegen::GetProcAddressModule<Traits>>();
+  (void)cc.emit_module<vein::codegen::LoadLibraryModule<Traits>>();
+
+  constexpr std::size_t kAlloc = 0x10000;
+  void* alloc = ::VirtualAlloc(nullptr, kAlloc, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+  if (!alloc)
+    return false;
+  struct Guard
+  {
+    void* p;
+    ~Guard() { ::VirtualFree(p, 0, MEM_RELEASE); }
+  } guard{alloc};
+
+  auto built = cc.build_at_base(reinterpret_cast<std::uint64_t>(alloc));
+  if (!built)
+    return false;
+  const auto& code = built.value().code;
+  const auto& data = built.value().data;
+  const std::size_t data_page = (code.size() + 0xFFF) & ~static_cast<std::size_t>(0xFFF);
+  std::memcpy(alloc, code.data(), code.size());
+  if (!data.empty())
+    std::memcpy(static_cast<std::uint8_t*>(alloc) + data_page, data.data(), data.size());
+
+  auto addr_of = [&](const char* name) -> std::uint64_t {
+    const auto it = built.value().named_symbols.find(name);
+    if (it == built.value().named_symbols.end())
+      return 0;
+    const std::size_t off = it->second < code.size() ? it->second : it->second - code.size() + data_page;
+    return reinterpret_cast<std::uint64_t>(alloc) + off;
+  };
+
+#if defined(_M_X64)
+  using FnFindModule = void*(*)(const wchar_t*);
+  using FnFindExport = void*(*)(void*, const char*);
+  using FnGetProc = void*(*)(void*, const char*);
+  constexpr std::uintptr_t kFwdTag = 0x8000000000000000ull;
+#else
+  using FnFindModule = void*(__stdcall*)(const wchar_t*);
+  using FnFindExport = void*(__stdcall*)(void*, const char*);
+  using FnGetProc = void*(__stdcall*)(void*, const char*);
+  constexpr std::uintptr_t kFwdTag = 0x80000000u;
+#endif
+  auto find_module = reinterpret_cast<FnFindModule>(addr_of("FindModuleByName"));
+  auto find_export = reinterpret_cast<FnFindExport>(addr_of("FindExport"));
+  auto get_proc = reinterpret_cast<FnGetProc>(addr_of("GetProcAddress"));
+  if (!find_module || !find_export || !get_proc)
+    return false;
+
+  HMODULE host_kernel = ::GetModuleHandleW(L"kernel32.dll");
+  if (!host_kernel)
+    return false;
+  auto host_get_proc = reinterpret_cast<FARPROC>(::GetProcAddress(host_kernel, "SleepConditionVariableSRW"));
+  if (!host_get_proc)
+    return false;  // export not present on this OS; nothing to probe
+
+  void* kernel = find_module(L"kernel32.dll");
+  if (!kernel)
+    return false;
+
+  // The raw export must be a forwarder (tagged pointer), confirming this test
+  // really exercises the forwarder branch.
+  void* raw = find_export(kernel, "SleepConditionVariableSRW");
+  if (!raw || (reinterpret_cast<std::uintptr_t>(raw) & kFwdTag) == 0)
+    return false;
+
+  // Forwarder target is an API-set name absent from PEB->Ldr.
+  void* proc = get_proc(kernel, "SleepConditionVariableSRW");
+  std::fprintf(stderr, "GetProcAddress(SleepConditionVariableSRW) = %p (real %p)\n", proc,
+               reinterpret_cast<void*>(host_get_proc));
+  if (!proc)
+    return false;
+
+  // Control 1: a non-forwarded export keeps resolving.
+  void* load_lib_fn = get_proc(kernel, "LoadLibraryW");
+  if (!load_lib_fn)
+    return false;
+
+  // Control 2: a forwarder whose target IS in PEB->Ldr (NTDLL) keeps resolving.
+  auto host_get_proc2 = reinterpret_cast<FARPROC>(::GetProcAddress(host_kernel, "InitializeSListHead"));
+  void* proc2 = get_proc(kernel, "InitializeSListHead");
+  std::fprintf(stderr, "GetProcAddress(InitializeSListHead) = %p (real %p)\n", proc2,
+               reinterpret_cast<void*>(host_get_proc2));
+  if (!proc2 || (host_get_proc2 && proc2 != reinterpret_cast<void*>(host_get_proc2)))
+    return false;
+
+  return proc == reinterpret_cast<void*>(host_get_proc);
+}
+
+bool test_resolver_forwarder_apiset()
+{
+#if defined(_M_X64)
+  return probe_resolver_forwarder_apiset<TraitsX64>();
+#elif defined(_M_IX86)
+  return probe_resolver_forwarder_apiset<TraitsX86>();
+#else
+  return true;
+#endif
+}
+
+#endif  // _M_X64 || _M_IX86
+
 }  // namespace
 #endif
 
@@ -248,6 +362,9 @@ int main()
   run("test_embed_data", &test_embed_data);
 #ifdef _WIN32
   run("test_resolver_runtime_probe", &test_resolver_runtime_probe);
+#if defined(_M_X64) || defined(_M_IX86)
+  run("test_resolver_forwarder_apiset", &test_resolver_forwarder_apiset);
+#endif
 #endif
   if (!ok)
   {

@@ -87,19 +87,20 @@ struct InjectionResult
   // image_shift for shifted images.
   RemoteAllocKind remote_alloc_kind{RemoteAllocKind::PrivateAllocation};
   // Appended in M9.6: true when ManualMap installed TLS through the target
-  // loader (fabricated LDR entry linked into PEB->Ldr + gated
-  // LdrpHandleTlsData). The image and the loader-entry metadata block are
-  // then referenced by the target loader lists; `release_image` refuses such
+  // loader (dummy LDR_DATA_TABLE_ENTRY + gated LdrpHandleTlsData; the stub
+  // nulls the LDRP_TLS_ENTRY.ModuleEntry in LdrpTlsList). The image is then
+  // referenced by the target loader TLS node; `release_image` refuses such
   // results until loader-owned TLS rollback exists (docs/M9-FUTURE-TASKS.md).
   //
-  // Two-path placement of that metadata block (entry + state slot + module
-  // basename; page-rounded, at least 0x200 bytes):
-  //   * SectionView: separate RW allocation, reported in
-  //     `remote_loader_aux_base` / `remote_loader_aux_size`.
+  // Dummy-entry block placement:
+  //   * SectionView: separate RW allocation that the stub detaches from
+  //     LdrpTlsList and the host frees before returning, so the result reports
+  //     no aux block (`remote_loader_aux_base` / `remote_loader_aux_size` == 0;
+  //     the address would be dangling).
   //   * PrivateAllocation: embedded tail of the image allocation at
   //     `remote_alloc_base + image_shift + round_up(SizeOfImage, 0x1000)`,
-  //     with `remote_alloc_size` including the tail; the reported aux base
-  //     points inside `remote_alloc_base` and is not freed separately.
+  //     with `remote_alloc_size` including the tail; it stays inside the
+  //     resident image allocation and is reported in `remote_loader_aux_*`.
   bool loader_tls_owned{false};
   std::uintptr_t remote_loader_aux_base{0};
   std::size_t remote_loader_aux_size{0};

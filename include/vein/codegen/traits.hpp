@@ -68,6 +68,11 @@ struct TraitsX86
   static constexpr std::uint32_t ldr_entry_load_reason = 0x94;    // entry-relative
   static constexpr std::uint32_t ldr_entry_size = 0xB8;           // sizeof(LDR_DATA_TABLE_ENTRY32)
 
+  // LDRP_TLS_ENTRY (node in LdrpTlsList): LIST_ENTRY TlsEntryLinks at +0,
+  // IMAGE_TLS_DIRECTORY32 at +0x08, ModuleEntry at +0x20. Confirmed by the
+  // ntdll x86 LdrpFindTlsEntry prologue (`cmp %ecx,0x20(%eax)`).
+  static constexpr std::uint32_t tls_entry_module_offset = 0x20;  // ModuleEntry
+
   using Ptr = std::uint32_t;
 
   // x86 register helpers. asmjit 1.25 has no gpz(); pointer-size registers
@@ -138,6 +143,11 @@ struct TraitsX64
   static constexpr std::uint32_t ldr_entry_tls_index = 0x6E;      // entry-relative
   static constexpr std::uint32_t ldr_entry_load_reason = 0x10C;   // entry-relative
   static constexpr std::uint32_t ldr_entry_size = 0x138;          // sizeof(LDR_DATA_TABLE_ENTRY64)
+
+  // LDRP_TLS_ENTRY (node in LdrpTlsList): LIST_ENTRY TlsEntryLinks at +0,
+  // IMAGE_TLS_DIRECTORY64 at +0x08, ModuleEntry at +0x38. Confirmed by the
+  // ntdll x64 LdrpFindTlsEntry (`cmp %rcx,0x38(%rax)`).
+  static constexpr std::uint32_t tls_entry_module_offset = 0x38;  // ModuleEntry
 
   using Ptr = std::uint64_t;
 

@@ -88,13 +88,14 @@ struct LoaderTlsBuild
   std::uint16_t machine;
   std::uint32_t handle_tls_rva;
   const char* prologue_hex;  // first 8 bytes of LdrpHandleTlsData
+  std::uint32_t tls_list_rva;  // &LdrpTlsList (LDRP_TLS_ENTRY list head)
 };
 
 // x64: ntdll 10.0.26100-class build verified in the M9.6 spike.
 // x86: ntdll WOW64 build verified in the M9.6 spike.
 static constexpr LoaderTlsBuild kLoaderTlsBuilds[] = {
-    {Arch::X64, 0xA2B84216u, 0x26C000u, 0x8664u, 0x64070u, "4c8bdc49895b1049"},
-    {Arch::X86, 0x177828DEu, 0x1C4000u, 0x014Cu, 0x36873u, "6a7068202a3a4be8"},
+    {Arch::X64, 0xA2B84216u, 0x26C000u, 0x8664u, 0x64070u, "4c8bdc49895b1049", 0x1D1938u},
+    {Arch::X86, 0x177828DEu, 0x1C4000u, 0x014Cu, 0x36873u, "6a7068202a3a4be8", 0x13B394u},
 };
 
 // Builds the little-endian uint64 whose byte sequence is the given 16-char
@@ -161,6 +162,7 @@ struct LoaderTlsProbe
   std::uint64_t ntdll_size{0};
   std::uintptr_t handle_tls{0};
   std::uint64_t handle_prologue{0};
+  std::uintptr_t tls_list{0};
 };
 
 auto probe_loader_tls(Process& process, const RemoteMemory& mem) -> LoaderTlsProbe
@@ -300,10 +302,19 @@ auto probe_loader_tls(Process& process, const RemoteMemory& mem) -> LoaderTlsPro
     const std::uint64_t mask = process.arch() == Arch::X86 ? 0xFFFFFFFFull : ~0ull;
     if ((bytes & mask) != (parse_hex8(build.prologue_hex) & mask))
       continue;
+    if (build.tls_list_rva >= ntdll_size)
+      continue;
+    // LdrpTlsList is a LIST_ENTRY head initialised by the loader; its Flink
+    // is never null (it either points to itself or to a real TLS node). A null
+    // Flink means the symbol table and the live module disagree: refuse.
+    std::uintptr_t list_head = 0;
+    if (auto r = mem.read(base + build.tls_list_rva, &list_head, is64 ? 8u : 4u); !r || list_head == 0)
+      continue;
     result.ntdll_base = base;
     result.ntdll_size = ntdll_size;
     result.handle_tls = base + build.handle_tls_rva;
     result.handle_prologue = bytes;
+    result.tls_list = base + build.tls_list_rva;
     return result;
   }
   return result;
@@ -698,94 +709,41 @@ auto clean_data_directories(const Image& image, const RemoteMemory& mem, std::ui
   return write_result;
 }
 
-// Layout shared by both loader-metadata placements (M9.6 two-path):
-//   +0x000  fabricated LDR_DATA_TABLE_ENTRY (x64 0x138 bytes, x86 0xB8)
-//   +0x1F8  u64 loader-owned state slot (stub writes 1 after adopting TLS)
-//   +0x200  UTF-16 module basename (FullDllName and BaseDllName)
-// The block size is page-rounded. The state slot lives inside the same block
-// as the entry so one lifetime covers both, whether the block is an embedded
-// tail of a PrivateAllocation or a separate aux allocation for a SectionView.
+// Layout shared by both loader-metadata placements:
+//   +0x000  dummy LDR_DATA_TABLE_ENTRY (only DllBase set; zeroed otherwise)
+//   +0x1F8  loader-owned state slot (stub writes 1 after detaching the node)
+// The block is one page. It is NOT linked into PEB->Ldr: LdrpHandleTlsData
+// only reads DllBase to locate the image TLS directory, and the stub nulls the
+// loader's LDRP_TLS_ENTRY.ModuleEntry so the dummy page can be freed.
 constexpr std::uint64_t kLoaderAuxStateOff = 0x1F8;
-constexpr std::uint64_t kLoaderAuxNameOff = 0x200;
+constexpr std::uint64_t kLoaderAuxBlockSize = 0x1000;
 
 struct LoaderAuxLayout
 {
-  std::wstring module_name;
-  std::uint64_t size{0};
+  std::uint64_t size{kLoaderAuxBlockSize};
 };
 
-auto make_loader_aux_layout(const Image& image) -> LoaderAuxLayout
+auto make_loader_aux_layout() -> LoaderAuxLayout
 {
-  LoaderAuxLayout layout{};
-  layout.module_name = image.source_path().filename().wstring();
-  if (layout.module_name.empty())
-    layout.module_name = L"vein_mapped.dll";
-  const std::uint64_t name_bytes = (layout.module_name.size() + 1) * sizeof(wchar_t);
-  if (kLoaderAuxNameOff + name_bytes > (64ull << 20))
-  {
-    layout.size = 0;
-    return layout;
-  }
-  layout.size = align_up64(kLoaderAuxNameOff + name_bytes, 0x1000);
-  return layout;
+  return LoaderAuxLayout{};
 }
 
-// Builds the loader metadata block in a local buffer using absolute
-// `block_base` for the UNICODE_STRING name pointer. Callers write the buffer
-// either into a separate aux allocation (SectionView) or into the embedded
-// tail of the image allocation (PrivateAllocation).
-auto build_loader_aux_block(const Image& image, const LoaderAuxLayout& layout, bool is64,
-                            std::uintptr_t block_base, std::uintptr_t image_base,
-                            std::uint64_t size_of_image) -> std::vector<std::uint8_t>
+// Builds the dummy loader entry in a local buffer with absolute `image_base`
+// as DllBase. Callers write the buffer either into a separate aux allocation
+// (SectionView) or into the embedded tail of the image allocation.
+auto build_loader_aux_block(const Image& /*image*/, const LoaderAuxLayout& layout, bool is64,
+                            std::uintptr_t /*block_base*/, std::uintptr_t image_base,
+                            std::uint64_t /*size_of_image*/) -> std::vector<std::uint8_t>
 {
   std::vector<std::uint8_t> block(static_cast<std::size_t>(layout.size), 0);
-  const std::uint64_t entry_off = 0;
-  const std::uint64_t name_bytes = (layout.module_name.size() + 1) * sizeof(wchar_t);
-  // DllBase / EntryPoint / SizeOfImage.
   const std::uint64_t dll_base_off = is64 ? 0x30 : 0x18;
-  const std::uint64_t entry_point_off = is64 ? 0x38 : 0x1C;
-  const std::uint64_t size_off = is64 ? 0x40 : 0x20;
-  const std::uint64_t full_name_field = is64 ? 0x48 : 0x24;
-  const std::uint64_t base_name_field = is64 ? 0x58 : 0x2C;
-  const std::uint64_t flags_off = is64 ? 0x68 : 0x34;
-  const std::uint64_t load_count_off = is64 ? 0x6C : 0x38;
-  const std::uint64_t tls_index_off = is64 ? 0x6E : 0x3A;
-  const std::uint64_t load_reason_off = is64 ? 0x10C : 0x94;
-  auto put_ptr = [&](std::uint64_t off, std::uint64_t value) {
-    if (is64)
-      std::memcpy(block.data() + off, &value, 8);
-    else
-    {
-      const auto v32 = static_cast<std::uint32_t>(value);
-      std::memcpy(block.data() + off, &v32, 4);
-    }
-  };
-  auto put_u32 = [&](std::uint64_t off, std::uint32_t value) {
-    std::memcpy(block.data() + off, &value, 4);
-  };
-  auto put_u16 = [&](std::uint64_t off, std::uint16_t value) {
-    std::memcpy(block.data() + off, &value, 2);
-  };
-  const std::uint64_t name_va = block_base + kLoaderAuxNameOff;
-  put_ptr(entry_off + dll_base_off, image_base);
-  put_ptr(entry_off + entry_point_off, image_base + image.entry_point_rva());
-  put_u32(entry_off + size_off, static_cast<std::uint32_t>(size_of_image));
-  // UNICODE_STRING { Length (u16), MaximumLength (u16), pad (u32 on x64), Buffer }
-  const auto name_len = static_cast<std::uint16_t>(layout.module_name.size() * sizeof(wchar_t));
-  const auto name_max = static_cast<std::uint16_t>((layout.module_name.size() + 1) * sizeof(wchar_t));
-  for (const auto field : {full_name_field, base_name_field})
+  if (is64)
+    std::memcpy(block.data() + dll_base_off, &image_base, 8);
+  else
   {
-    put_u16(entry_off + field, name_len);
-    put_u16(entry_off + field + 2, name_max);
-    put_ptr(entry_off + field + (is64 ? 8 : 4), name_va);
+    const auto v32 = static_cast<std::uint32_t>(image_base);
+    std::memcpy(block.data() + dll_base_off, &v32, 4);
   }
-  // Flags observed live for a loaded image (Wine/Loader bits): keep the
-  // stable low bits only (0x822cc for DLL images on this Windows build).
-  put_u32(entry_off + flags_off, 0x822CCu);
-  put_u16(entry_off + load_count_off, 0xFFFFu);
-  put_u16(entry_off + tls_index_off, 0);
-  put_u32(entry_off + load_reason_off, 4);  // LoadReason == LoadedDll (not 9)
-  std::memcpy(block.data() + kLoaderAuxNameOff, layout.module_name.c_str(), name_bytes);
   return block;
 }
 
@@ -1146,34 +1104,30 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
 
   // M9.6 loader-owned TLS: probe the target ntdll exact-build gate up front
   // (it does not depend on the image allocation) so a PrivateAllocation can
-  // reserve the fabricated loader metadata inside its own region.
+  // reserve the dummy loader entry inside its own region.
   LoaderTlsProbe tls_probe{};
   if (execute_tls && tls_dir.valid())
     tls_probe = probe_loader_tls(process, mem);
   LoaderAuxLayout loader_layout{};
-  const bool want_loader_aux = tls_probe.handle_tls != 0;
+  const bool want_loader_aux = tls_probe.handle_tls != 0 && tls_probe.tls_list != 0;
   if (want_loader_aux)
   {
-    loader_layout = make_loader_aux_layout(image);
-    if (loader_layout.size == 0)
-      return Result<InjectionResult>::err(ErrorCode::InvalidArgument,
-                                         "module basename too long for loader metadata block");
+    loader_layout = make_loader_aux_layout();
   }
 
   RemoteAllocKind alloc_kind = RemoteAllocKind::PrivateAllocation;
   std::uintptr_t alloc_base = 0;
   std::uintptr_t image_base = 0;
-  // Set once the in-target stub reports that the fabricated loader entry is
-  // linked and loader-owned TLS was adopted. From that point the image and the
-  // loader metadata block are referenced by the target's loader lists, so they
-  // must never be freed by this host (rollback is deferred, see
-  // docs/M9-FUTURE-TASKS.md).
+  // Set once the in-target stub reports that LdrpHandleTlsData created a
+  // loader TLS node for this image. From that point LdrpTlsList references the
+  // mapped image (its TLS directory/raw data), so the image must never be
+  // freed by this host (rollback is deferred, see docs/M9-FUTURE-TASKS.md).
   bool loader_tls_owned = false;
-  // Fabricated loader entry block (M9.6 two-path placement):
+  // Dummy loader entry block (two-path placement):
   //   * PrivateAllocation: embedded tail of the image allocation
   //     (loader_aux_base = alloc_base + shift + image_span, no separate free).
   //   * SectionView: separate RW allocation (SEC_IMAGE views cannot be
-  //     extended, so the metadata has to live outside the view).
+  //     extended, so the dummy page has to live outside the view).
   // Declared before `fail` so early failures can release it.
   std::uintptr_t loader_aux_base = 0;
   std::uintptr_t loader_entry = 0;
@@ -1252,17 +1206,17 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   if (want_loader_aux && loader_aux_base != 0)
     loader_state_slot = loader_aux_base + kLoaderAuxStateOff;
 
-  auto release_loader_aux = [&]() {
+  // Releases the dummy loader entry. A separate (SectionView) allocation is
+  // freed immediately; an embedded tail belongs to the image allocation, so it
+  // is only forgotten here and locked down by the Protect stage. After the stub
+  // detaches it from LdrpTlsList nothing references the page any more.
+  auto release_dummy_page = [&]() {
     loader_state_slot = 0;
+    loader_entry = 0;
     if (loader_aux_base == 0 || loader_aux_embedded)
-    {
-      loader_aux_base = 0;
-      loader_entry = 0;
-      return;
-    }
+      return;  // embedded tail: still needs loader_aux_base for the Protect pass
     (void)mem.free(loader_aux_base);
     loader_aux_base = 0;
-    loader_entry = 0;
   };
 
   auto release_alloc = [&]() {
@@ -1277,7 +1231,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   auto fail = [&](Error error, MapStage stage) -> Result<InjectionResult> {
     if (!loader_tls_owned)
     {
-      release_loader_aux();
+      release_dummy_page();
       release_alloc();
     }
     Error e = error;
@@ -1366,7 +1320,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     }
   }
 
-  // M9.6 loader-owned TLS: exact-build gate + fabricated LDR_DATA_TABLE_ENTRY.
+  // M9.6 loader-owned TLS: exact-build gate + dummy LDR_DATA_TABLE_ENTRY.
   // The metadata block placement was decided up front (embedded tail for a
   // PrivateAllocation, separate aux allocation for a SectionView). Write the
   // shared block layout to `loader_aux_base` now; the stub treats both
@@ -1447,6 +1401,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
           req.loader_ntdll_base = static_cast<ReqPtr>(tls_probe.ntdll_base);
           req.loader_ntdll_size = static_cast<ReqPtr>(tls_probe.ntdll_size);
           req.loader_prologue = tls_probe.handle_prologue;
+          req.loader_tls_list = static_cast<ReqPtr>(tls_probe.tls_list);
           return true;
         };
 
@@ -1472,7 +1427,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
       },
       "ManualMap");
   // Did the stub adopt loader-owned TLS? Read the host-owned state slot now;
-  // it decides whether the image/aux block may ever be freed by this host.
+  // it decides whether the image may ever be freed by this host.
   if (loader_state_slot != 0)
   {
     std::uint64_t state_value = 0;
@@ -1486,28 +1441,25 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
       e.stage = MapStage::Map;
     // On timeout the stub may still reference the mapped image/slot; leak
     // them (same discipline as the stub region in remote/engine.cpp). Once
-    // loader-owned TLS is adopted the image and aux block are referenced by
-    // the target loader lists, so they are never freed here (rollback is
-    // deferred - docs/M9-FUTURE-TASKS.md).
+    // loader-owned TLS is adopted LdrpTlsList references the image, so it is
+    // never freed here (rollback is deferred - docs/M9-FUTURE-TASKS.md).
     if (e.code != ErrorCode::Timeout)
     {
       (void)mem.free(result_slot);
+      // The dummy entry is detached from LdrpTlsList by the stub, so its
+      // block can always be released; only the image must stay resident when
+      // the loader's TLS node references it.
+      release_dummy_page();
       if (!loader_tls_owned)
-      {
-        // The metadata state slot lives inside the block; release_loader_aux
-        // frees only a separate SectionView aux allocation (an embedded tail
-        // goes away with release_alloc below).
-        release_loader_aux();
         release_alloc();
-      }
       else
       {
-        e.message += " (loader-owned TLS adopted; image/entry intentionally leaked)";
+        e.message += " (loader-owned TLS adopted; image intentionally leaked)";
       }
     }
     else if (loader_tls_owned)
     {
-      e.message += " (loader-owned TLS adopted; image/entry intentionally leaked)";
+      e.message += " (loader-owned TLS adopted; image intentionally leaked)";
     }
     return Result<InjectionResult>::err(e);
   }
@@ -1522,13 +1474,11 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     e.win32_error = outcome.value().win32_error;
     e.stage = failed_stage;
     if (loader_tls_owned)
-      e.message += " (loader-owned TLS adopted; image/entry intentionally leaked)";
+      e.message += " (loader-owned TLS adopted; image intentionally leaked)";
     (void)mem.free(result_slot);
+    release_dummy_page();
     if (!loader_tls_owned)
-    {
-      release_loader_aux();
       release_alloc();
-    }
     return Result<InjectionResult>::err(e);
   }
 
@@ -1540,16 +1490,12 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
       dllmain_result_value = slot_value;
   }
   (void)mem.free(result_slot);
-  // The loader state slot lives inside the metadata block, so nothing is freed
-  // for it separately. When loader-owned TLS was NOT adopted the metadata is
-  // still host-owned: release a separate SectionView aux allocation; an
-  // embedded tail simply stays inside the image allocation. When it WAS
-  // adopted, both the image and the block are referenced by the target loader
-  // lists and must stay resident (rollback deferred, docs/M9-FUTURE-TASKS.md).
-  if (!loader_tls_owned)
-    release_loader_aux();
-  else
-    loader_state_slot = 0;
+  // The stub nulled the loader TLS node's ModuleEntry, so the dummy entry is
+  // no longer referenced by the loader: release a separate aux allocation now
+  // (an embedded tail is locked down by the Protect stage below). When
+  // loader-owned TLS was adopted the image itself is referenced by
+  // LdrpTlsList and must stay resident (rollback deferred, M9-FUTURE-TASKS).
+  release_dummy_page();
 
   // Protect stage (host-side): after Imports/TLS/DllMain have run, flip
   // each section + the header page to its loader protection. Protecting any
@@ -1602,9 +1548,9 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
           return fail(pr.error(), MapStage::Protect);
       }
     }
-    // Embedded loader metadata sits in the same allocation as the image and
-    // was staged RWX. LdrpHandleTlsData writes TlsIndex into the entry, so it
-    // must stay writable; PAGE_READWRITE removes the staging execute right.
+    // Embedded dummy loader entry sits in the same allocation as the image
+    // and was staged RWX; lock it down to RW (no execute right) even though
+    // the stub only reads/writes it in-target before this point.
     if (loader_aux_embedded && loader_aux_base != 0)
     {
       if (auto pr = mem.protect(loader_aux_base, static_cast<std::size_t>(loader_aux_size),
@@ -1641,7 +1587,12 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     result.remote_alloc_size = static_cast<std::size_t>(total_size);
     result.remote_alloc_kind = alloc_kind;
     result.loader_tls_owned = loader_tls_owned;
-    if (loader_tls_owned)
+    // Report the dummy-entry block only when it is still alive: an embedded
+    // tail (PrivateAllocation) stays inside the image allocation, while a
+    // separate SectionView block was already freed by release_dummy_page()
+    // after the stub detached it from LdrpTlsList (never hand out a dangling
+    // address).
+    if (loader_tls_owned && loader_aux_embedded && loader_aux_base != 0)
     {
       result.remote_loader_aux_base = loader_aux_base;
       result.remote_loader_aux_size = static_cast<std::size_t>(loader_aux_size);

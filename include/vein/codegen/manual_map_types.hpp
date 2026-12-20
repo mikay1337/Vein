@@ -63,16 +63,20 @@ struct ManualMapRequest
   std::uint32_t option_bits{0};
 
   // --- M9.6 loader-owned TLS (append-only after pad0) ---
-  // Fabricated LDR_DATA_TABLE_ENTRY lives in a host-owned remote block that
-  // must outlive the stub (it stays linked in the target's PEB lists).
-  Ptr loader_entry{0};          // &fabricated entry (0 == loader TLS unavailable)
-  Ptr loader_aux_base{0};       // auxiliary block base (entry + wide names)
+  // Dummy LDR_DATA_TABLE_ENTRY lives in a host-owned remote block. It is NOT
+  // linked into PEB->Ldr; the stub passes it to LdrpHandleTlsData and then
+  // nulls the loader's LDRP_TLS_ENTRY.ModuleEntry so the block can be freed.
+  Ptr loader_entry{0};          // &dummy entry (0 == loader TLS unavailable)
+  Ptr loader_aux_base{0};       // dummy entry block base (freed after detach)
   Ptr loader_aux_size{0};       // auxiliary block size
   Ptr loader_tls_gate{0};       // gated &LdrpHandleTlsData in target (0 == none)
-  Ptr loader_state_slot{0};     // host-owned u64: 1 == entry linked + loader TLS owned
+  Ptr loader_state_slot{0};     // host-owned u64: 1 == loader TLS node detach done
   Ptr loader_ntdll_base{0};     // target ntdll base (in-target gate range check)
   Ptr loader_ntdll_size{0};     // target ntdll SizeOfImage
   std::uint64_t loader_prologue{0};  // first 8 prologue bytes of LdrpHandleTlsData
+  // Gated &LdrpTlsList in the target: the stub walks it to detach the dummy
+  // LDR_DATA_TABLE_ENTRY pointer from the loader's LDRP_TLS_ENTRY.
+  Ptr loader_tls_list{0};
 };
 
 static_assert(offsetof(ManualMapRequest<TraitsX64>, image_base) == 0x00, "x64 req image_base");
@@ -104,7 +108,8 @@ static_assert(offsetof(ManualMapRequest<TraitsX64>, loader_state_slot) == 0x98, 
 static_assert(offsetof(ManualMapRequest<TraitsX64>, loader_ntdll_base) == 0xA0, "x64 req loader_ntdll_base");
 static_assert(offsetof(ManualMapRequest<TraitsX64>, loader_ntdll_size) == 0xA8, "x64 req loader_ntdll_size");
 static_assert(offsetof(ManualMapRequest<TraitsX64>, loader_prologue) == 0xB0, "x64 req loader_prologue");
-static_assert(sizeof(ManualMapRequest<TraitsX64>) == 0xB8, "x64 req size");
+static_assert(offsetof(ManualMapRequest<TraitsX64>, loader_tls_list) == 0xB8, "x64 req loader_tls_list");
+static_assert(sizeof(ManualMapRequest<TraitsX64>) == 0xC0, "x64 req size");
 static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_entry) == 0x54, "x86 req loader_entry");
 static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_aux_base) == 0x58, "x86 req loader_aux_base");
 static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_aux_size) == 0x5C, "x86 req loader_aux_size");
@@ -113,6 +118,7 @@ static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_state_slot) == 0x64, 
 static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_ntdll_base) == 0x68, "x86 req loader_ntdll_base");
 static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_ntdll_size) == 0x6C, "x86 req loader_ntdll_size");
 static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_prologue) == 0x70, "x86 req loader_prologue");
-static_assert(sizeof(ManualMapRequest<TraitsX86>) == 0x78, "x86 req size");
+static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_tls_list) == 0x78, "x86 req loader_tls_list");
+static_assert(sizeof(ManualMapRequest<TraitsX86>) == 0x80, "x86 req size");
 
 }  // namespace vein::codegen

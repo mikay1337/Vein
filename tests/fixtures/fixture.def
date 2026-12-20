@@ -8,5 +8,7 @@ EXPORTS
     thread_local_value
     self_addr_value
     dllmain_reserved_value
+    static_string_inside_fn
+    thread_local_string_inside_fn
     seh_probe_value
     seh_probe_remote

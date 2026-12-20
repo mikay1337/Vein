@@ -503,12 +503,17 @@ everywhere until the per-build resolver lands.
   via a gated `LdrpHandleTlsData`, so mapped-image `__declspec(thread)`
   variables work for threads created after the injection too. The
   `loader_tls_owned` result flag reports which path was used.
-- Loader-owned TLS metadata is placed per allocation kind: a `SectionView`
-  keeps the fabricated `LDR_DATA_TABLE_ENTRY` in a separate RW block, while a
-  `PrivateAllocation` embeds it in a page after the image inside the same
-  allocation (`remote_alloc_base + image_shift + round_up(SizeOfImage)`).
-  `release_image` refuses `loader_tls_owned` results because the target loader
-  lists reference them; rollback is deferred to `docs/M9-FUTURE-TASKS.md`.
+- Loader-owned TLS uses a host-allocated dummy `LDR_DATA_TABLE_ENTRY` that is
+  never linked into `PEB->Ldr`: the stub passes it to the gated
+  `LdrpHandleTlsData`, then walks `LdrpTlsList` and nulls the matching node's
+  `ModuleEntry`, so the dummy page can be freed before `inject` returns. For a
+  `SectionView` the page is a separate RW allocation that is freed and not
+  reported (`remote_loader_aux_base` / `remote_loader_aux_size` are 0); for a
+  `PrivateAllocation` it is embedded in a page after the image inside the same
+  allocation (`remote_alloc_base + image_shift + round_up(SizeOfImage)`) and
+  reported. `release_image` refuses `loader_tls_owned` results because the
+  target `LdrpTlsList` node references the image; rollback is deferred to
+  `docs/M9-FUTURE-TASKS.md`.
 - No cloaking flags (`Options::flags`) yet — header erasing, PEB unlink,
   name scrambling, etc. are not available; unknown flag bits are rejected.
 - Internal ntdll loader APIs (`LdrpLoadDll`, `LdrpLoadDllInternal`) return

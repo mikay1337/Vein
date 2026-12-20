@@ -227,8 +227,8 @@ void test_rwx_residue(vein::Process& self)
   const std::uintptr_t base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
   const std::size_t size = static_cast<std::size_t>(img.value().size_of_image());
   check(base != 0 && size != 0 && !region_rwx(base, size), "mapped image has no RWX pages");
-  // M9.6 loader metadata must also be non-executable, whether embedded in the
-  // private allocation tail or held in a separate SectionView aux block.
+  // M9.6 dummy loader entry must also be non-executable, whether embedded in
+  // the private allocation tail or in a separate SectionView block.
   if (res.value().loader_tls_owned && res.value().remote_loader_aux_base != 0)
   {
     check(!region_rwx(res.value().remote_loader_aux_base, res.value().remote_loader_aux_size),

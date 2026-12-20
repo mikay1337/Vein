@@ -148,11 +148,14 @@ struct ManualMapModule
   static constexpr std::uint32_t kReqLoaderEntry = Traits::is_x64 ? 0x78 : 0x54;
   static constexpr std::uint32_t kReqLoaderAuxBase = Traits::is_x64 ? 0x80 : 0x58;
   static constexpr std::uint32_t kReqLoaderAuxSize = Traits::is_x64 ? 0x88 : 0x5C;
+  // Gated &LdrpTlsList in the target (the stub walks it to detach the
+  // dummy ModuleEntry). Named loader_tls_gate / loader_gate historically.
   static constexpr std::uint32_t kReqLoaderGate = Traits::is_x64 ? 0x90 : 0x60;
   static constexpr std::uint32_t kReqLoaderStateSlot = Traits::is_x64 ? 0x98 : 0x64;
   static constexpr std::uint32_t kReqLoaderNtdllBase = Traits::is_x64 ? 0xA0 : 0x68;
   static constexpr std::uint32_t kReqLoaderNtdllSize = Traits::is_x64 ? 0xA8 : 0x6C;
   static constexpr std::uint32_t kReqLoaderPrologue = Traits::is_x64 ? 0xB0 : 0x70;
+  static constexpr std::uint32_t kReqLoaderTlsList = Traits::is_x64 ? 0xB8 : 0x78;
   // M10 option bitmask (vein::OptionsType); only RunUnderLdrLock is read here.
   static constexpr std::uint32_t kReqOptions = Traits::is_x64 ? 0x70 : 0x50;
   static constexpr std::uint32_t kOptRunUnderLdrLock = 1u << 20;
@@ -674,21 +677,25 @@ struct ManualMapModule
       a.cmp(x86::dword_ptr(x86::rax, static_cast<std::int32_t>(kReqTlsRva)), asmjit::Imm(0));
       a.je(tls_done);
 
-      // Fabricated LDR entry + gated LdrpHandleTlsData.
+      // ---- Dummy LDR_DATA_TABLE_ENTRY + gated LdrpHandleTlsData ----------
+      // The host allocates a zeroed page and writes only DllBase (+0x30); the
+      // entry is NOT linked into PEB->Ldr because the loader only needs
+      // DllBase to find the TLS directory and real loader traversals must
+      // never see a partially initialised entry.
+      a.mov(x86::rax, x86::qword_ptr(x86::rbp, -0x48));
       a.mov(x86::r13, x86::ptr(x86::rax, static_cast<std::int32_t>(kReqLoaderEntry)));
+      a.mov(x86::r14, x86::ptr(x86::rax, static_cast<std::int32_t>(kReqLoaderGate)));
+      a.mov(x86::r15, x86::ptr(x86::rax, static_cast<std::int32_t>(kReqLoaderTlsList)));
+      a.mov(x86::rbx, x86::ptr(x86::rax, static_cast<std::int32_t>(kReqLoaderNtdllBase)));
       a.test(x86::r13, x86::r13);
       a.je(manual_tls);
-      a.mov(x86::r14, x86::ptr(x86::rax, static_cast<std::int32_t>(kReqLoaderGate)));
       a.test(x86::r14, x86::r14);
       a.je(manual_tls);
-      a.mov(x86::r15, x86::ptr(x86::rax, static_cast<std::int32_t>(kReqLoaderStateSlot)));
       a.test(x86::r15, x86::r15);
       a.je(manual_tls);
-      a.mov(x86::rbx, x86::ptr(x86::rax, static_cast<std::int32_t>(kReqLoaderNtdllBase)));
       a.test(x86::rbx, x86::rbx);
       a.je(manual_tls);
-      // In-target gate: the handler pointer must lie inside the target ntdll
-      // image and its first 8 bytes must match the host-verified prologue.
+      // In-target gate: handler inside ntdll and host-verified prologue.
       a.mov(x86::rdx, x86::ptr(x86::rax, static_cast<std::int32_t>(kReqLoaderNtdllSize)));
       a.cmp(x86::r14, x86::rbx);
       a.jb(manual_tls);
@@ -700,64 +707,45 @@ struct ManualMapModule
       a.cmp(x86::rcx, x86::rdx);
       a.jne(manual_tls);
 
-      // Link the fabricated entry into all three PEB->Ldr lists. The list
-      // head points at the link field inside the entry, so each list uses its
-      // own entry-relative link offset. Entry link address is entry+link_off.
-      detail::load_teb_self<Traits>(cc);
-      a.mov(x86::rax, x86::ptr(x86::rax, static_cast<std::int32_t>(Traits::teb_offset)));  // PEB
-      a.mov(x86::rbx, x86::ptr(x86::rax, static_cast<std::int32_t>(Traits::peb_ldr_offset)));
-      a.test(x86::rbx, x86::rbx);
-      a.je(manual_tls);
-      a.mov(x86::qword_ptr(x86::rbp, -0x1F8), x86::r15);  // state slot
-      a.mov(x86::qword_ptr(x86::rbp, -0x200), x86::rbx);  // Ldr
-      auto emit_link = [&](std::uint32_t head_off, std::uint32_t link_off) {
-        a.mov(x86::rbx, x86::qword_ptr(x86::rbp, -0x200));
-        a.lea(x86::rcx, x86::ptr(x86::rbx, static_cast<std::int32_t>(head_off)));    // head
-        a.mov(x86::rdx, x86::ptr(x86::rcx));                                        // first
-        a.lea(x86::rax, x86::ptr(x86::r13, static_cast<std::int32_t>(link_off)));    // our link
-        a.mov(x86::ptr(x86::rax), x86::rdx);
-        a.mov(x86::ptr(x86::rax, 8), x86::rcx);
-        a.mov(x86::ptr(x86::rdx, 8), x86::rax);
-        a.mov(x86::ptr(x86::rcx), x86::rax);
-      };
-      auto emit_unlink = [&](std::uint32_t link_off) {
-        a.lea(x86::rax, x86::ptr(x86::r13, static_cast<std::int32_t>(link_off)));
-        a.mov(x86::rcx, x86::ptr(x86::rax, 8));  // prev
-        a.mov(x86::rdx, x86::ptr(x86::rax));     // next
-        a.mov(x86::ptr(x86::rcx), x86::rdx);
-        a.mov(x86::ptr(x86::rdx, 8), x86::rcx);
-      };
-      emit_link(Traits::ldr_in_load_order_offset, Traits::ldr_entry_in_load_order_link);
-      emit_link(Traits::ldr_in_memory_order_offset, Traits::ldr_entry_in_memory_order_link);
-      emit_link(Traits::ldr_in_init_order_offset, Traits::ldr_entry_in_init_order_link);
-
-      // Exact-build LdrpHandleTlsData(entry): Win64 rcx = entry, plain ret.
+      // LdrpHandleTlsData(dummy): allocates the TLS block, installs it in the
+      // CURRENT thread TEB slot and appends a LDRP_TLS_ENTRY to LdrpTlsList.
+      // It runs no callbacks and returns 0 on success and on early exit, so
+      // success is proven by finding our node in the list, not by eax.
       a.mov(x86::rcx, x86::r13);
       call_plain(x86::r14);
       a.test(x86::eax, x86::eax);
       a.js(loader_fail);
-      // The handler returns 0 both on success and on its early-exit paths
-      // (loader not initialized / no TLS dir / LoadReason == 9). Only the
-      // success epilogue stamps TlsIndex = 0xFFFF on the entry, so that is
-      // the signal that loader-owned TLS is really installed.
-      a.movzx(x86::eax, x86::word_ptr(x86::r13, static_cast<std::int32_t>(Traits::ldr_entry_tls_index)));
-      a.cmp(x86::eax, asmjit::Imm(0xFFFF));
-      a.jne(loader_fail);
-      // Unlink the fabricated entry from the three PEB->Ldr lists immediately.
-      // The loader's LDRP_TLS_ENTRY (created by the handler, kept in
-      // LdrpTlsList) retains a pointer to this entry and to the image TLS
-      // directory, so the entry/image must outlive the process. Keeping the
-      // fabricated entry in the public loader lists would expose it to real
-      // loader traversals (LoadLibrary, dependency walks) that expect far more
-      // initialized fields; removing it keeps those paths safe.
-      emit_unlink(Traits::ldr_entry_in_load_order_link);
-      emit_unlink(Traits::ldr_entry_in_memory_order_link);
-      emit_unlink(Traits::ldr_entry_in_init_order_link);
-      a.mov(x86::r15, x86::qword_ptr(x86::rbp, -0x1F8));
-      a.mov(x86::qword_ptr(x86::r15), asmjit::Imm(1));  // loader-owned adopted
 
-      // The loader installs the TLS block but does not run callbacks; run them
-      // explicitly (base, DLL_PROCESS_ATTACH, nullptr). No manual cleanup.
+      // Walk LdrpTlsList for the node whose ModuleEntry == dummy (x64: +0x38).
+      a.mov(x86::rbx, x86::ptr(x86::r15));  // first node
+      auto tls_walk = a.new_label();
+      auto tls_found = a.new_label();
+      a.bind(tls_walk);
+      a.test(x86::rbx, x86::rbx);
+      a.je(loader_fail);
+      a.cmp(x86::rbx, x86::r15);
+      a.je(loader_fail);
+      a.cmp(x86::qword_ptr(x86::rbx, static_cast<std::int32_t>(Traits::tls_entry_module_offset)),
+            x86::r13);
+      a.je(tls_found);
+      a.mov(x86::rbx, x86::ptr(x86::rbx));  // Flink
+      a.jmp(tls_walk);
+      a.bind(tls_found);
+      // Detach: keep the loader node, drop the pointer to the dummy page that
+      // the host frees after this stub returns.
+      a.mov(x86::qword_ptr(x86::rbx, static_cast<std::int32_t>(Traits::tls_entry_module_offset)),
+            asmjit::Imm(0));
+      auto tls_state_done = a.new_label();
+      // Tell the host the image must stay resident.
+      a.mov(x86::rax, x86::qword_ptr(x86::rbp, -0x48));
+      a.mov(x86::r15, x86::ptr(x86::rax, static_cast<std::int32_t>(kReqLoaderStateSlot)));
+      a.test(x86::r15, x86::r15);
+      a.je(tls_state_done);
+      a.mov(x86::qword_ptr(x86::r15), asmjit::Imm(1));  // loader-owned adopted
+      a.bind(tls_state_done);
+
+      // The loader installs the TLS block but runs no callbacks; run them
+      // explicitly (base, DLL_PROCESS_ATTACH, nullptr).
       a.mov(x86::rax, x86::qword_ptr(x86::rbp, -0x48));
       a.mov(x86::rbx, x86::ptr(x86::rax, static_cast<std::int32_t>(kReqImageBase)));
       a.mov(x86::eax, x86::dword_ptr(x86::rax, static_cast<std::int32_t>(kReqTlsRva)));
@@ -782,11 +770,8 @@ struct ManualMapModule
       a.jmp(tls_done);
 
       a.bind(loader_fail);
-      // Handler rejected the entry (it cleans its own TLS node on failure);
-      // undo our three LDR links, then fall back to manual TLS.
-      emit_unlink(Traits::ldr_entry_in_load_order_link);
-      emit_unlink(Traits::ldr_entry_in_memory_order_link);
-      emit_unlink(Traits::ldr_entry_in_init_order_link);
+      // Handler failed or left no node of ours: use the manual TLS path.
+      a.jmp(manual_tls);
 
       a.bind(manual_tls);
       a.mov(x86::rax, x86::qword_ptr(x86::rbp, -0x48));
@@ -1464,8 +1449,10 @@ struct ManualMapModule
       a.cmp(x86::dword_ptr(x86::eax, static_cast<std::int32_t>(kReqTlsRva)), asmjit::Imm(0));
       a.je(tls_done);
 
-      // Loader-owned TLS attempt. Scratch: entry -0x120, gate -0x124,
-      // state -0x128, ldr -0x12C, link -0x130, prev -0x134, next -0x138.
+      // ---- Dummy LDR_DATA_TABLE_ENTRY + gated LdrpHandleTlsData ----------
+      // The host allocates a zeroed page and writes only DllBase; the entry is
+      // NOT linked into PEB->Ldr (the loader needs DllBase to find the TLS
+      // directory, and real loader traversals must never see a partial entry).
       a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x14));
       a.mov(x86::edi, x86::dword_ptr(x86::eax, static_cast<std::int32_t>(kReqLoaderEntry)));
       a.test(x86::edi, x86::edi);
@@ -1475,80 +1462,65 @@ struct ManualMapModule
       a.test(x86::esi, x86::esi);
       a.je(manual_tls);
       a.mov(x86::dword_ptr(x86::ebp, -0x124), x86::esi);  // gate
-      a.mov(x86::edx, x86::dword_ptr(x86::eax, static_cast<std::int32_t>(kReqLoaderStateSlot)));
+      a.mov(x86::edx, x86::dword_ptr(x86::eax, static_cast<std::int32_t>(kReqLoaderTlsList)));
       a.test(x86::edx, x86::edx);
       a.je(manual_tls);
-      a.mov(x86::dword_ptr(x86::ebp, -0x128), x86::edx);  // state slot
+      a.mov(x86::dword_ptr(x86::ebp, -0x12C), x86::edx);  // &LdrpTlsList
       a.mov(x86::ecx, x86::dword_ptr(x86::eax, static_cast<std::int32_t>(kReqLoaderNtdllBase)));
       a.test(x86::ecx, x86::ecx);
       a.je(manual_tls);
-      // In-target gate: handler inside ntdll range and prologue bytes match.
+      // In-target gate: handler inside ntdll and stable prologue bytes match.
+      // x86 handlers start with push-imm32 whose immediate is relocated in
+      // memory, so only the first 4 bytes are comparable.
       a.mov(x86::ebx, x86::dword_ptr(x86::eax, static_cast<std::int32_t>(kReqLoaderNtdllSize)));
       a.cmp(x86::esi, x86::ecx);
       a.jb(manual_tls);
       a.add(x86::ebx, x86::ecx);
       a.cmp(x86::esi, x86::ebx);
       a.jae(manual_tls);
-      // x86 handler starts with push-imm32 whose immediate is relocated in
-      // memory, so validate the stable first 4 bytes (push 0x70/0x68/0x20)
-      // only; x64 validates all 8.
-      a.mov(x86::ebx, x86::dword_ptr(x86::esi));  // first 4 bytes of handler
+      a.mov(x86::ebx, x86::dword_ptr(x86::esi));
       a.mov(x86::edx, x86::dword_ptr(x86::eax, static_cast<std::int32_t>(kReqLoaderPrologue)));
       a.cmp(x86::ebx, x86::edx);
       a.jne(manual_tls);
 
-      // Link the fabricated entry into the three PEB->Ldr lists.
-      detail::load_teb_self<Traits>(cc);
-      a.mov(x86::eax, x86::ptr(x86::eax, static_cast<std::int32_t>(Traits::teb_offset)));  // PEB
-      a.mov(x86::eax, x86::ptr(x86::eax, static_cast<std::int32_t>(Traits::peb_ldr_offset)));
-      a.test(x86::eax, x86::eax);
-      a.je(manual_tls);
-      a.mov(x86::dword_ptr(x86::ebp, -0x12C), x86::eax);  // Ldr
-      auto emit_link = [&](std::uint32_t head_off, std::uint32_t link_off) {
-        a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x12C));
-        a.lea(x86::eax, x86::ptr(x86::eax, static_cast<std::int32_t>(head_off)));    // head
-        a.mov(x86::dword_ptr(x86::ebp, -0x130), x86::eax);                          // head copy
-        a.mov(x86::edx, x86::dword_ptr(x86::eax));                                  // first
-        a.mov(x86::edi, x86::dword_ptr(x86::ebp, -0x120));                          // entry
-        a.lea(x86::eax, x86::ptr(x86::edi, static_cast<std::int32_t>(link_off)));    // our link
-        a.mov(x86::dword_ptr(x86::eax), x86::edx);
-        a.mov(x86::ecx, x86::dword_ptr(x86::ebp, -0x130));
-        a.mov(x86::dword_ptr(x86::eax, 4), x86::ecx);
-        a.mov(x86::dword_ptr(x86::edx, 4), x86::eax);
-        a.mov(x86::dword_ptr(x86::ecx), x86::eax);
-      };
-      auto emit_unlink = [&](std::uint32_t link_off) {
-        a.mov(x86::edi, x86::dword_ptr(x86::ebp, -0x120));
-        a.lea(x86::eax, x86::ptr(x86::edi, static_cast<std::int32_t>(link_off)));
-        a.mov(x86::ecx, x86::dword_ptr(x86::eax, 4));  // prev
-        a.mov(x86::edx, x86::dword_ptr(x86::eax));     // next
-        a.mov(x86::dword_ptr(x86::ecx), x86::edx);
-        a.mov(x86::dword_ptr(x86::edx, 4), x86::ecx);
-      };
-      emit_link(Traits::ldr_in_load_order_offset, Traits::ldr_entry_in_load_order_link);
-      emit_link(Traits::ldr_in_memory_order_offset, Traits::ldr_entry_in_memory_order_link);
-      emit_link(Traits::ldr_in_init_order_offset, Traits::ldr_entry_in_init_order_link);
-
-      // fastcall LdrpHandleTlsData(entry): ecx = entry, plain ret.
+      // LdrpHandleTlsData(entry): allocates the TLS block, installs it in the
+      // current thread TEB slot and appends a LDRP_TLS_ENTRY to LdrpTlsList.
+      // It runs no callbacks and returns 0 on both success and early exit, so
+      // success is proven by finding our node in the list, not by eax.
       a.mov(x86::ecx, x86::dword_ptr(x86::ebp, -0x120));
       a.mov(x86::esi, x86::dword_ptr(x86::ebp, -0x124));
       a.call(x86::esi);
       a.test(x86::eax, x86::eax);
       a.js(loader_fail);
-      // Success epilogue stamps TlsIndex = 0xFFFF; early-exit paths leave it
-      // untouched and also return 0, so verify the stamp before adopting.
+
+      // Walk LdrpTlsList for the node whose ModuleEntry == dummy entry.
+      a.mov(x86::edx, x86::dword_ptr(x86::ebp, -0x12C));
+      a.mov(x86::ebx, x86::dword_ptr(x86::edx));  // first node
+      auto tls_walk = a.new_label();
+      auto tls_found = a.new_label();
+      a.bind(tls_walk);
+      a.test(x86::ebx, x86::ebx);
+      a.je(loader_fail);
+      a.cmp(x86::ebx, x86::edx);
+      a.je(loader_fail);
       a.mov(x86::edi, x86::dword_ptr(x86::ebp, -0x120));
-      a.movzx(x86::eax, x86::word_ptr(x86::edi, static_cast<std::int32_t>(Traits::ldr_entry_tls_index)));
-      a.cmp(x86::eax, asmjit::Imm(0xFFFF));
-      a.jne(loader_fail);
-      // Unlink from the three PEB->Ldr lists right away (see x64 comment): the
-      // loader's LdrpTlsList node keeps pointing at this entry, but real
-      // loader traversals must never see the partially initialized entry.
-      emit_unlink(Traits::ldr_entry_in_load_order_link);
-      emit_unlink(Traits::ldr_entry_in_memory_order_link);
-      emit_unlink(Traits::ldr_entry_in_init_order_link);
-      a.mov(x86::edx, x86::dword_ptr(x86::ebp, -0x128));
+      a.cmp(x86::dword_ptr(x86::ebx, static_cast<std::int32_t>(Traits::tls_entry_module_offset)),
+            x86::edi);
+      a.je(tls_found);
+      a.mov(x86::ebx, x86::dword_ptr(x86::ebx));  // Flink
+      a.jmp(tls_walk);
+      a.bind(tls_found);
+      // Detach: the loader keeps the node (TLS index + copied directory) but
+      // must never dereference the dummy page, which the host frees later.
+      a.mov(x86::dword_ptr(x86::ebx, static_cast<std::int32_t>(Traits::tls_entry_module_offset)),
+            asmjit::Imm(0));
+      auto tls_state_done = a.new_label();
+      a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x14));
+      a.mov(x86::edx, x86::dword_ptr(x86::eax, static_cast<std::int32_t>(kReqLoaderStateSlot)));
+      a.test(x86::edx, x86::edx);
+      a.je(tls_state_done);
       a.mov(x86::dword_ptr(x86::edx), asmjit::Imm(1));  // loader-owned adopted
+      a.bind(tls_state_done);
 
       // Run TLS callbacks explicitly (base, DLL_PROCESS_ATTACH, nullptr).
       a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x14));
@@ -1579,9 +1551,8 @@ struct ManualMapModule
       a.jmp(tls_done);
 
       a.bind(loader_fail);
-      emit_unlink(Traits::ldr_entry_in_load_order_link);
-      emit_unlink(Traits::ldr_entry_in_memory_order_link);
-      emit_unlink(Traits::ldr_entry_in_init_order_link);
+      // Handler failed or left no node of ours: use the manual TLS path.
+      a.jmp(manual_tls);
 
       a.bind(manual_tls);
       a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x14));
