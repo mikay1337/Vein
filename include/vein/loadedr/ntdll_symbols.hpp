@@ -49,6 +49,14 @@ struct NtdllTlsSymbols
   // First bytes of the handler as they appear in memory, used by the stub's
   // in-target gate. Zero when the bytes could not be read.
   std::uint64_t handle_prologue{0};
+  // Appended in M9 C2 (P0-1 step 1): LdrpReleaseTlsEntry, the loader's own
+  // internal helper that unlinks a LDRP_TLS_ENTRY, clears its TLS bitmap bit
+  // and frees the node. Needed by the target-side rollback stub (C3); it is
+  // resolved here so the *shared* gate can cover handler and releaser.
+  std::uint32_t release_tls_rva{0};
+  // First bytes of the releaser as they appear in memory (same contract as
+  // handle_prologue). Zero when the bytes could not be read.
+  std::uint64_t release_prologue{0};
   // PDB identity that produced the RVAs (diagnostics only).
   std::string pdb_name{};
   std::uint32_t pdb_age{0};
@@ -84,8 +92,23 @@ auto read_ntdll_pdb_info(Process& process, const RemoteMemory& mem, std::uintptr
 //
 // Search order: VEIN_NT_SYMBOL_PATH / _NT_SYMBOL_PATH cache (if set) ->
 // %LOCALAPPDATA%\Vein\symbols -> the Microsoft symbol server.
+//
+// Handler and list head keep their original contract (both present or the
+// result stays at zero -> manual TLS). The rollback releaser is resolved
+// independently: a PDB without it still yields a usable adoption pair, it just
+// leaves `release_tls_rva` at zero, which closes the shared rollback gate.
 auto resolve_ntdll_tls_symbols(Process& process, const RemoteMemory& mem, std::uintptr_t ntdll_base,
                                std::uint64_t ntdll_size) -> NtdllTlsSymbols;
+
+// Shared gate for the loader-owned TLS path: the handler, the list head and
+// the releaser were all resolved from one PDB, and both code prologues were
+// read from the target's memory. True only when a target-side rollback stub
+// could be pointed at a verified LdrpReleaseTlsEntry.
+//
+// Deliberately separate from adoption: the TLS stage may still adopt
+// loader-owned TLS when this is false (it only needs the handler), but
+// `release_image` must not attempt a rollback it cannot verify.
+auto loader_tls_gate_ready(const NtdllTlsSymbols& symbols, std::uint64_t ntdll_size) -> bool;
 
 // The cache directory used for symbol downloads (created on demand).
 auto symbol_cache_dir() -> std::string;

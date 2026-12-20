@@ -167,6 +167,14 @@ struct LoaderTlsProbe
   std::uintptr_t handle_tls{0};
   std::uint64_t handle_prologue{0};
   std::uintptr_t tls_list{0};
+  // M9 C2: shared gate. `rollback_available` is true only when the resolver
+  // produced handle + list + releaser from one PDB, both prologues were read
+  // back from the target, and the releaser's live prologue matches.
+  bool rollback_available{false};
+  std::uintptr_t release_tls{0};
+  std::uint64_t release_prologue{0};
+  std::uint32_t handle_tls_rva{0};
+  std::uint32_t release_tls_rva{0};
 };
 
 auto probe_loader_tls(Process& process, const RemoteMemory& mem) -> LoaderTlsProbe
@@ -304,6 +312,25 @@ auto probe_loader_tls(Process& process, const RemoteMemory& mem) -> LoaderTlsPro
         result.handle_tls = base + resolved.handle_tls_rva;
         result.handle_prologue = resolved.handle_prologue;
         result.tls_list = base + resolved.tls_list_rva;
+        // Shared gate: the releaser RVA came from the same PDB. Adoption only
+        // needs the handler, but rollback additionally needs this verified.
+        result.handle_tls_rva = resolved.handle_tls_rva;
+        if (resolved.release_tls_rva != 0)
+        {
+          result.release_tls_rva = resolved.release_tls_rva;
+          result.release_tls = base + resolved.release_tls_rva;
+          result.release_prologue = resolved.release_prologue;
+        }
+        // The resolver already read both prologues back from the target; the
+        // shared gate closes when either one is empty, so a matching releaser
+        // prologue here is the last check before rollback is considered
+        // possible (the actual rollback stub arrives in C3).
+        if (loader_tls_gate_ready(resolved, ntdll_size))
+        {
+          std::uint64_t live = 0;
+          if (auto rr = mem.read(result.release_tls, &live, sizeof(live)); rr)
+            result.rollback_available = live == resolved.release_prologue;
+        }
         return result;
       }
     }
@@ -1613,6 +1640,12 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     result.remote_alloc_size = static_cast<std::size_t>(total_size);
     result.remote_alloc_kind = alloc_kind;
     result.loader_tls_owned = loader_tls_owned;
+    // M9 C2: publish the shared gate verdict so `release_image` can decide
+    // without re-resolving symbols (and without guessing). Diagnostics only
+    // until C3 wires the actual rollback stub.
+    result.loader_tls_rollback_available = loader_tls_owned && tls_probe.rollback_available;
+    result.loader_handle_tls_rva = tls_probe.handle_tls_rva;
+    result.loader_release_tls_rva = tls_probe.rollback_available ? tls_probe.release_tls_rva : 0;
     // Report the dummy-entry block only when it is still alive: an embedded
     // tail (PrivateAllocation) stays inside the image allocation, while a
     // separate SectionView block was already freed by release_dummy_page()

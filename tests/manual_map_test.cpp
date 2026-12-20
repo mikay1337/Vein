@@ -431,6 +431,20 @@ void test_manual_map_same_arch(vein::Process& self)
   // NOT hand out that (now dangling) address for a SectionView.
   if (res.value().loader_tls_owned)
   {
+    // M9 C2: the shared gate verdict must be published on the result. When the
+    // target PDB has LdrpReleaseTlsEntry, the releaser RVA is reported and
+    // rollback is marked available (wired up in C3); release_image still
+    // refuses until then.
+    if (res.value().loader_tls_rollback_available)
+    {
+      check(res.value().loader_release_tls_rva != 0, "C2: releaser RVA published with the gate");
+      check(res.value().loader_handle_tls_rva != 0, "C2: handler RVA published with the gate");
+    }
+    else
+    {
+      std::printf("    note: loader TLS rollback gate closed (no releaser symbol)\n");
+      check(res.value().loader_release_tls_rva == 0, "C2: closed gate reports no releaser RVA");
+    }
     check(res.value().remote_loader_aux_base == 0,
           "SectionView: freed dummy entry is not reported");
     check(res.value().remote_loader_aux_size == 0,

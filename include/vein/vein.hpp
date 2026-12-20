@@ -104,6 +104,19 @@ struct InjectionResult
   bool loader_tls_owned{false};
   std::uintptr_t remote_loader_aux_base{0};
   std::size_t remote_loader_aux_size{0};
+  // Appended in M9 C2 (P0-1 step 1): the shared loader-owned TLS gate. It
+  // reports whether the target's own LdrpHandleTlsData AND LdrpReleaseTlsEntry
+  // were resolved from one PDB and their in-memory prologues verified. When
+  // true, a target-side rollback of the loader TLS node is available in
+  // principle (wired up in C3); when false, `release_image` must keep refusing
+  // loader-owned results because it cannot unlink the node safely.
+  //
+  // These are diagnostics only in C2: no behaviour changes yet.
+  bool loader_tls_rollback_available{false};
+  // RVAs inside the target ntdll of the two gated functions (0 when the gate
+  // is closed or the symbol is unavailable).
+  std::uint32_t loader_handle_tls_rva{0};
+  std::uint32_t loader_release_tls_rva{0};
 };
 
 // Releases the ManualMap image described by `result` (NtUnmapViewOfSection

@@ -39,6 +39,10 @@ constexpr std::uint32_t k_codeview_type = 2;
 constexpr const char* k_symbol_server = "https://msdl.microsoft.com/download/symbols";
 constexpr const char* k_public_name = "LdrpHandleTlsData";
 constexpr const char* k_list_name = "LdrpTlsList";
+// M9 C2: loader-side rollback helper. The releaser is internal and never
+// exported; its prologue is gated alongside the handler so a mismatched build
+// can never be called.
+constexpr const char* k_release_name = "LdrpReleaseTlsEntry";
 
 // PDB identity read from the RSDS record.
 struct PdbIdentity
@@ -332,6 +336,7 @@ struct CachedSymbols
 {
   std::uint32_t handle_tls_rva{0};
   std::uint32_t tls_list_rva{0};
+  std::uint32_t release_tls_rva{0};
   bool unresolved{false};
 };
 
@@ -362,11 +367,13 @@ auto find_cached(const PdbIdentity& id) -> std::optional<CachedSymbols>
   return it->second;
 }
 
-void store_cached(const PdbIdentity& id, std::uint32_t handle_rva, std::uint32_t list_rva, bool unresolved)
+void store_cached(const PdbIdentity& id, std::uint32_t handle_rva, std::uint32_t list_rva, std::uint32_t release_rva,
+                  bool unresolved)
 {
   CachedSymbols entry{};
   entry.handle_tls_rva = handle_rva;
   entry.tls_list_rva = list_rva;
+  entry.release_tls_rva = release_rva;
   entry.unresolved = unresolved;
   auto& cache = symbol_cache();
   std::lock_guard<std::mutex> guard(symbol_cache_lock());
@@ -484,9 +491,13 @@ auto resolve_ntdll_tls_symbols(Process& process, const RemoteMemory& mem, std::u
       return out;
     out.handle_tls_rva = cached->handle_tls_rva;
     out.tls_list_rva = cached->tls_list_rva;
+    out.release_tls_rva = cached->release_tls_rva;
     std::uint64_t probe = 0;
     if (read_remote(mem, ntdll_base + out.handle_tls_rva, probe))
       out.handle_prologue = probe;
+    probe = 0;
+    if (out.release_tls_rva != 0 && read_remote(mem, ntdll_base + out.release_tls_rva, probe))
+      out.release_prologue = probe;
     return out;
   }
 
@@ -494,7 +505,7 @@ auto resolve_ntdll_tls_symbols(Process& process, const RemoteMemory& mem, std::u
   const auto [pdb_path, source] = locate_pdb(*identity);
   if (pdb_path.empty())
   {
-    store_cached(*identity, 0, 0, true);
+    store_cached(*identity, 0, 0, 0, true);
     return out;
   }
   (void)source;
@@ -503,36 +514,63 @@ auto resolve_ntdll_tls_symbols(Process& process, const RemoteMemory& mem, std::u
   pdbview::PdbView view;
   if (!open_pdb(pdb_path, file, view))
   {
-    store_cached(*identity, 0, 0, true);
+    store_cached(*identity, 0, 0, 0, true);
     return out;
   }
 
   out.pdb_signature = view.info().signature;
 
+  // Adoption (handler + list head) keeps its previous contract: resolve it
+  // whenever the PDB has both symbols. The rollback releaser is resolved
+  // alongside but is independent -- a PDB that lacks it must not disable
+  // loader-owned TLS adoption, only the rollback gate.
   const auto handle = lookup_symbol(view, k_public_name);
   const auto list = lookup_symbol(view, k_list_name);
   if (!handle || !list || *handle >= ntdll_size || *list >= ntdll_size)
   {
-    store_cached(*identity, 0, 0, true);
+    store_cached(*identity, 0, 0, 0, true);
     return out;
   }
 
   out.handle_tls_rva = *handle;
   out.tls_list_rva = *list;
-  store_cached(*identity, *handle, *list, false);
+  if (const auto release = lookup_symbol(view, k_release_name); release && *release < ntdll_size)
+    out.release_tls_rva = *release;
+  store_cached(*identity, *handle, *list, out.release_tls_rva, false);
 
-  // The in-target gate compares these bytes against the handler's in-memory
-  // prologue; read them from the target so the gate compares like with like.
+  // The in-target gate compares these bytes against the in-memory prologues;
+  // read them from the target so the gate compares like with like.
   std::uint64_t probe = 0;
   if (read_remote(mem, ntdll_base + *handle, probe))
     out.handle_prologue = probe;
+  if (out.release_tls_rva != 0)
+  {
+    probe = 0;
+    if (read_remote(mem, ntdll_base + out.release_tls_rva, probe))
+      out.release_prologue = probe;
+  }
 #else
-  store_cached(*identity, 0, 0, true);
+  store_cached(*identity, 0, 0, 0, true);
   (void)ntdll_base;
   (void)ntdll_size;
 #endif
 
   return out;
+}
+
+auto loader_tls_gate_ready(const NtdllTlsSymbols& symbols, std::uint64_t ntdll_size) -> bool
+{
+  if (ntdll_size == 0)
+    return false;
+  if (symbols.handle_tls_rva == 0 || symbols.handle_tls_rva >= ntdll_size)
+    return false;
+  if (symbols.tls_list_rva == 0 || symbols.tls_list_rva >= ntdll_size)
+    return false;
+  if (symbols.release_tls_rva == 0 || symbols.release_tls_rva >= ntdll_size)
+    return false;
+  // Both code prologues must have been read back from the target: an empty
+  // prologue means the symbol table and the live module disagree.
+  return symbols.handle_prologue != 0 && symbols.release_prologue != 0;
 }
 
 }  // namespace vein::loadedr

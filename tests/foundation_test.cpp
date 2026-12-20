@@ -145,11 +145,16 @@ bool test_ntdll_symbol_resolution()
 
   const auto resolved = vein::loadedr::resolve_ntdll_tls_symbols(process.value(), memory, ntdll_base, size_of_image);
 
+  // M9 C2: resolution is all-or-nothing across handler, list head AND the
+  // rollback releaser. The shared gate must agree with the reported RVAs.
+  const bool gate = vein::loadedr::loader_tls_gate_ready(resolved, size_of_image);
+
   if (resolved.handle_tls_rva == 0 && resolved.tls_list_rva == 0)
   {
-    // Unresolved. Require the report to be consistent: nothing half-resolved.
+    // Unresolved. Require the report to be consistent: nothing half-resolved,
+    // and the rollback gate must be closed.
     std::printf("  ntdll symbols unresolved (no PDB access) - manual TLS fallback\n");
-    return resolved.handle_prologue == 0;
+    return resolved.handle_prologue == 0 && resolved.release_tls_rva == 0 && resolved.release_prologue == 0 && !gate;
   }
 
   if (resolved.handle_tls_rva == 0 || resolved.tls_list_rva == 0)
@@ -161,6 +166,24 @@ bool test_ntdll_symbol_resolution()
   if (resolved.pdb_name.empty())
     return false;
 
+  // C2: the releaser is resolved independently of adoption. When the PDB has
+  // it, it must be inside the image with a readable prologue and the shared
+  // gate must be ready; when it is missing the gate must stay closed.
+  if (resolved.release_tls_rva == 0)
+  {
+    if (resolved.release_prologue != 0 || gate)
+      return false;
+  }
+  else
+  {
+    if (resolved.release_tls_rva >= size_of_image)
+      return false;
+    if (resolved.release_prologue == 0)
+      return false;
+    if (!gate)
+      return false;
+  }
+
   // The prologue must be the bytes actually sitting at the resolved RVA.
   std::uint64_t actual = 0;
   if (!memory.read(ntdll_base + resolved.handle_tls_rva, &actual, sizeof(actual)))
@@ -168,13 +191,44 @@ bool test_ntdll_symbol_resolution()
   if (actual != resolved.handle_prologue)
     return false;
 
+  // The releaser prologue must also be the bytes actually in memory.
+  if (resolved.release_tls_rva != 0)
+  {
+    std::uint64_t actual_release = 0;
+    if (!memory.read(ntdll_base + resolved.release_tls_rva, &actual_release, sizeof(actual_release)))
+      return false;
+    if (actual_release != resolved.release_prologue)
+      return false;
+  }
+
+  // The shared gate must refuse a deliberately bogus RVA (never rollback
+  // through an unverified address) in every direction.
+  {
+    auto bogus = resolved;
+    bogus.release_tls_rva = size_of_image + 0x1000;  // outside the image
+    if (vein::loadedr::loader_tls_gate_ready(bogus, size_of_image))
+      return false;
+    bogus = resolved;
+    bogus.release_prologue = 0;  // unreadable prologue
+    if (vein::loadedr::loader_tls_gate_ready(bogus, size_of_image))
+      return false;
+    bogus = resolved;
+    bogus.handle_tls_rva = 0;  // adoption path gone
+    if (vein::loadedr::loader_tls_gate_ready(bogus, size_of_image))
+      return false;
+    bogus = resolved;
+    bogus.tls_list_rva = size_of_image;  // list head outside the image
+    if (vein::loadedr::loader_tls_gate_ready(bogus, size_of_image))
+      return false;
+  }
+
   // The list head must be a readable, non-zero LIST_ENTRY link.
   std::uintptr_t link = 0;
   if (!memory.read(ntdll_base + resolved.tls_list_rva, &link, sizeof(link)) || link == 0)
     return false;
 
-  std::printf("  ntdll symbols: handle=0x%X list=0x%X pdb=%s age=%u\n", resolved.handle_tls_rva, resolved.tls_list_rva,
-              resolved.pdb_name.c_str(), resolved.pdb_age);
+  std::printf("  ntdll symbols: handle=0x%X list=0x%X release=0x%X pdb=%s age=%u\n", resolved.handle_tls_rva,
+              resolved.tls_list_rva, resolved.release_tls_rva, resolved.pdb_name.c_str(), resolved.pdb_age);
   return true;
 }
 
