@@ -3,7 +3,8 @@
 **Status:** v1 selesai (M0-M6); M7 selesai; M8 ditunda (`docs/M8-NOTES.md`); M9 selesai (M9.0-M9.8 + backlog C1-C8, lihat `docs/M9.md`)
 **Branch:** `dev`
 **Tanggal:** 2026-12-18
-**Referensi:** kode legacy `Injector/` (branch `main`)
+**Referensi:** kode legacy `Injector/` (hanya ada di branch `main`; tidak lagi
+ada di branch pengembangan)
 
 ---
 
@@ -541,9 +542,11 @@ Keputusan kunci:
 
 ## 10. Alur Kerja Branch
 
-- `main`: kode legacy `Injector/` (baseline stabil).
+- `main`: kode legacy `Injector/` (baseline stabil, satu-satunya tempat kode
+  legacy berada).
 - `dev`: seluruh pekerjaan pengembangan Vein dan artefak AI agent (PRD, rencana,
-  catatan agent, serta `pe/`) berada di branch ini.
+  catatan agent, serta `pe/`) berada di branch ini. Kode legacy `Injector/`
+  tidak di-carried di sini; rujuk branch `main` bila perlu.
 
 ## 11. Catatan Implementasi (M0, 2026-12-18)
 
