@@ -6,7 +6,7 @@
 #include <span>
 #include <vector>
 
-#include "pe/pe.hpp"
+#include "peview/pe.hpp"
 #include "vein/core/arch.hpp"
 #include "vein/core/result.hpp"
 

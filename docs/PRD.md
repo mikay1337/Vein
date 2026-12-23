@@ -123,22 +123,25 @@ Use case utama:
 
 ### 4.2 FR-2 Parser PE
 
-Vein memakai `pe/` (header-only, `namespace Pe`) sebagai satu-satunya PE parser,
-dipakai host-side. `vein::Image` membungkus buffer + `Pe::PeView<Arch::X32|X64,
-ImgType::File>` (arch eksplisit per target, bukan `Arch::Native`) dan melakukan
-validasi ketat sebelum view dipakai.
+Vein memakai `peview` dari `thirdparty/pepdb` (header `peview/pe.hpp`,
+`namespace Pe`) sebagai satu-satunya PE parser, dipakai host-side. `vein::Image`
+membungkus buffer + `Pe::PeView<Arch::X32|X64, ImgType::File>` (arch eksplisit
+per target, bukan `Arch::Native`) dan melakukan validasi ketat sebelum view
+dipakai.
 
 - Mendukung PE32 dan PE32+.
 - Validasi bounds untuk DOS/NT header, section table, data directory, dan tabel
-  import/relokasi; menolak image invalid/terpotong dengan error deskriptif.
+  import/relokasi (dilakukan peview); menolak image invalid/terpotong dengan
+  error deskriptif.
 - Iterasi relocation: `HIGHLOW` (x86), `DIR64` (x64).
 - Iterasi import (name & ordinal) dan delay import, termasuk fallback
-  `OriginalFirstThunk == 0` dan descriptor delay-import non-RVA-based.
-- Ekstraksi: header, section, load config (`SecurityCookie`; membutuhkan tambahan
-  `pe_load_config.hpp`), TLS directory, exception directory (x64), entry point RVA.
-- Hardening `pe/`: bounds-check `by_offset`/`by_rva`, validasi section table,
-  guard pada iterator `Relocs`/`Imports`/`Exceptions`, dan perbandingan nama export
-  yang aman.
+  `OriginalFirstThunk == 0` dan descriptor delay-import non-RVA-based
+  (dilakukan peview).
+- Ekstraksi: header, section, TLS directory, dan entry point RVA dari
+  `Pe::PeView`. Data directory (termasuk exception dan load config) dibaca
+  langsung dari optional header.
+- `pe/` lama (parser in-house) sudah dihapus; satu-satunya sumber parsing PE
+  kini peview.
 
 ### 4.3 FR-3 Sumber DLL (`Image`)
 
@@ -444,7 +447,7 @@ include/vein/
   vein.hpp
   core/{result,error,handle,arch,options}.hpp
   nt/{ntdll,structs}.hpp
-  pe/{image,reloc,imports}.hpp
+  pe/image.hpp
   process/{process,memory,snapshot}.hpp
   codegen/{compiler,module,symbol,traits_x86,traits_x64}.hpp
   remote/{stub,context}.hpp
@@ -545,16 +548,18 @@ Keputusan kunci:
 - `main`: kode legacy `Injector/` (baseline stabil, satu-satunya tempat kode
   legacy berada).
 - `dev`: seluruh pekerjaan pengembangan Vein dan artefak AI agent (PRD, rencana,
-  catatan agent, serta `pe/`) berada di branch ini. Kode legacy `Injector/`
-  tidak di-carried di sini; rujuk branch `main` bila perlu.
+  catatan agent) berada di branch ini. Kode legacy `Injector/` tidak di-carried
+  di sini; rujuk branch `main` bila perlu.
 
 ## 11. Catatan Implementasi (M0, 2026-12-18)
 
 - Skeleton CMake standalone + `asmjit` via FetchContent, build host x64 dan x86.
 - Fondasi: `Result/Error`, `Handle`, resolver ntdll dinamis, `Process`,
-  `RemoteMemory`, `vein::Image` berbasis `pe/`, dan facade `vein::inject`.
+  `RemoteMemory`, `vein::Image` berbasis parser PE (`pe/` in-house saat itu,
+  kini `peview`), dan facade `vein::inject`.
 - `pe/` di-hardening (bounds-check, guard iterator, fallback thunk/delay-import)
-  dan ditambah `pe_load_config.hpp`.
+  dan ditambah `pe_load_config.hpp`. (Historis; `pe/` sudah dihapus dan diganti
+  `peview`.)
 - Engine injeksi (codegen + remote stub) menyusul pada milestone M2–M4; saat ini
   `vein::inject` mengembalikan `ErrorCode::Unsupported` setelah validasi.
 - **Status v1 akhir (M6):** seluruh scope v1 selesai (M0–M6). Fitur post-v1

@@ -61,8 +61,9 @@ Options: `-DVEIN_BUILD_TESTS=ON` (default), `-DVEIN_USE_SYSTEM_ASMJIT=ON`
 to use a system asmjit instead of the pinned FetchContent copy,
 `-DVEIN_ENABLE_LOG=ON` (default) to compile in the `VEIN_LOG*` macros
 (`-DVEIN_ENABLE_LOG=OFF` compiles them out as no-ops), and
-`-DVEIN_ENABLE_PEPDB=ON` (default) to build the vendored `thirdparty/pepdb`
-(`pdbview`) used for PDB-based resolution of internal ntdll symbols.
+`-DVEIN_ENABLE_PEPDB=ON` (default) to link the vendored `thirdparty/pepdb`
+`pdbview` used for PDB-based resolution of internal ntdll symbols (the
+vendored `peview` PE parser is always linked).
 
 ### PDB-based ntdll symbol resolution
 

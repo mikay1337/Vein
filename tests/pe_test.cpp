@@ -4,11 +4,17 @@
 #include <cstring>
 #include <vector>
 
-#include "pe/pe.hpp"
+#include "peview/pe.hpp"
 #include "vein/pe/image.hpp"
 
 namespace
 {
+
+// File-header characteristic and machine constants: peview does not expose them.
+constexpr std::uint16_t k_image_file_machine_i386 = 0x014C;
+constexpr std::uint16_t k_image_file_machine_amd64 = 0x8664;
+constexpr std::uint16_t k_image_file_executable_image = 0x0002;
+constexpr std::uint16_t k_image_file_dll = 0x2000;
 
 // Build a minimal PE32 file image with one section ".text".
 std::vector<std::uint8_t> make_pe32()
@@ -21,10 +27,10 @@ std::vector<std::uint8_t> make_pe32()
 
   auto* nt = reinterpret_cast<Pe::ImageNtHeaders32*>(data.data() + 0x80);
   nt->Signature = Pe::PeMagic::k_pe;
-  nt->FileHeader.Machine = Pe::K_IMAGE_FILE_MACHINE_I386;
+  nt->FileHeader.Machine = k_image_file_machine_i386;
   nt->FileHeader.NumberOfSections = 1;
   nt->FileHeader.SizeOfOptionalHeader = sizeof(Pe::ImageOptionalHeader32);
-  nt->FileHeader.Characteristics = Pe::K_IMAGE_FILE_DLL | Pe::K_IMAGE_FILE_EXECUTABLE_IMAGE;
+  nt->FileHeader.Characteristics = k_image_file_dll | k_image_file_executable_image;
   nt->OptionalHeader.Magic = Pe::Types<Pe::Arch::X32>::k_magic;
   nt->OptionalHeader.ImageBase = 0x10000000;
   nt->OptionalHeader.SectionAlignment = 0x1000;
@@ -55,10 +61,10 @@ std::vector<std::uint8_t> make_pe64()
 
   auto* nt = reinterpret_cast<Pe::ImageNtHeaders64*>(data.data() + 0x80);
   nt->Signature = Pe::PeMagic::k_pe;
-  nt->FileHeader.Machine = Pe::K_IMAGE_FILE_MACHINE_AMD64;
+  nt->FileHeader.Machine = k_image_file_machine_amd64;
   nt->FileHeader.NumberOfSections = 1;
   nt->FileHeader.SizeOfOptionalHeader = sizeof(Pe::ImageOptionalHeader64);
-  nt->FileHeader.Characteristics = Pe::K_IMAGE_FILE_DLL | Pe::K_IMAGE_FILE_EXECUTABLE_IMAGE;
+  nt->FileHeader.Characteristics = k_image_file_dll | k_image_file_executable_image;
   nt->OptionalHeader.Magic = Pe::Types<Pe::Arch::X64>::k_magic;
   nt->OptionalHeader.ImageBase = 0x180000000ULL;
   nt->OptionalHeader.SectionAlignment = 0x1000;
@@ -140,7 +146,7 @@ bool test_by_offset_bounds()
 {
   const auto data = make_pe32();
   Pe::PeView<Pe::Arch::X32, Pe::ImgType::File> view{data};
-  const auto* p = view.by_offset<Pe::ImageSectionHeader>(0x100000);
+  const auto* p = view.byOffset<Pe::ImageSectionHeader>(0x100000);
   return p == nullptr;
 }
 
