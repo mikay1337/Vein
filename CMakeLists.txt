@@ -14,11 +14,10 @@ option(VEIN_ENABLE_LOG "Compile in the VEIN_LOG* user log macros (std::format)" 
 # with the legacy hard-coded gate table only.
 option(VEIN_ENABLE_PEPDB "Use pepdb for PDB-based ntdll symbol resolution" ON)
 
-# Third-party dependencies: find_package() first, FetchContent fallback.
-# Declares VEIN_USE_SYSTEM_ASMJIT / VEIN_USE_SYSTEM_PEPDB /
-# VEIN_FETCH_DEPENDENCIES and resolves asmjit::asmjit plus peview::peview /
-# pdbview::pdbview. Included from the root scope so the imported targets are
-# visible to the targets defined below.
+# Third-party dependencies: reuse an existing asmjit::asmjit / peview::peview
+# target when the parent project provides one, otherwise FetchContent the
+# mikay1337 forks. Included from the root scope so the targets are visible to
+# the ones defined below.
 include(cmake/vein_dependencies.cmake)
 
 add_library(vein STATIC)

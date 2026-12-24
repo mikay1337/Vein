@@ -12,7 +12,6 @@
       "generator": "Visual Studio 18 2026",
       "cacheVariables": {
         "VEIN_BUILD_TESTS": "ON",
-        "VEIN_USE_SYSTEM_ASMJIT": "OFF",
         "VEIN_ENABLE_LOG": "ON"
       }
     },
@@ -49,7 +48,6 @@
         "CMAKE_CXX_COMPILER": "clang-cl",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
         "VEIN_BUILD_TESTS": "ON",
-        "VEIN_USE_SYSTEM_ASMJIT": "OFF",
         "VEIN_ENABLE_LOG": "ON"
       }
     },
@@ -65,7 +63,6 @@
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
         "CMAKE_CXX_FLAGS": "/arch:IA32",
         "VEIN_BUILD_TESTS": "ON",
-        "VEIN_USE_SYSTEM_ASMJIT": "OFF",
         "VEIN_ENABLE_LOG": "ON"
       }
     }

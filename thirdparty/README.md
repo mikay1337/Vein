@@ -1,14 +1,17 @@
 # Third-party dependencies
 
-Vein does not vendor its dependencies. Each one is resolved with
-`find_package(... CONFIG)` first, and fetched from the pinned upstream fork
-with `FetchContent` when no package is installed. Resolution lives in
-`cmake/vein_dependencies.cmake` (included from the top-level `CMakeLists.txt`).
+Vein does not vendor its dependencies. Resolution lives in
+`cmake/vein_dependencies.cmake`, included from the top-level `CMakeLists.txt`.
 
-| Dependency | Upstream | Version | Targets Vein links |
+- If a parent project already defines `asmjit::asmjit` (or `peview::peview` /
+  `pdbview::pdbview`), that target is reused as-is — no lookup, no fetch.
+- Otherwise the dependency is fetched with `FetchContent` from the mikay1337
+  fork, tracking the **latest upstream commit** on its default branch.
+
+| Dependency | Upstream | Fetched revision | Targets Vein links |
 |---|---|---|---|
-| asmjit | https://github.com/mikay1337/asmjit | 1.25.0 (`c5e044a`) | `asmjit::asmjit` (static) |
-| pepdb | https://github.com/mikay1337/pepdb | 0.1.0 (`v0.1.0`) | `peview::peview` (always), `pdbview::pdbview` (when `VEIN_ENABLE_PEPDB=ON`) |
+| asmjit | https://github.com/mikay1337/asmjit | `master` | `asmjit::asmjit` (static) |
+| pepdb | https://github.com/mikay1337/pepdb | `main` | `peview::peview` (always), `pdbview::pdbview` (when `VEIN_ENABLE_PEPDB=ON`) |
 
 - `peview` parses PE images for `vein::Image` (`include/vein/pe/image.hpp`).
 - `pdbview` resolves internal ntdll symbols (`LdrpHandleTlsData`,
@@ -21,34 +24,34 @@ with `FetchContent` when no package is installed. Resolution lives in
 
 | Option | Default | Meaning |
 |---|---|---|
-| `VEIN_FETCH_DEPENDENCIES` | `ON` | Allow the `FetchContent` fallback when a package is missing. |
-| `VEIN_USE_SYSTEM_ASMJIT` | `OFF` | Require an installed asmjit 1.25 package; never fetch. |
-| `VEIN_USE_SYSTEM_PEPDB` | `OFF` | Require installed peview/pdbview packages; never fetch. |
+| `VEIN_FETCH_DEPENDENCIES` | `ON` | Fetch missing dependencies. `OFF` turns a missing target into a hard error. |
 | `VEIN_ENABLE_PEPDB` | `ON` | Link `pdbview`. `OFF` drops PDB symbol resolution and the loader-owned TLS path falls back to the exact-build table. |
+| `VEIN_ASMJIT_GIT_TAG` | `master` | asmjit revision to fetch: a branch, tag, or commit SHA. |
+| `VEIN_PEPDB_GIT_TAG` | `main` | pepdb revision to fetch: a branch, tag, or commit SHA. |
 
-## How resolution works
+## Reproducible builds
 
-1. `find_package(asmjit CONFIG)` (asmjit ships no `ConfigVersion.cmake`, so
-   the lookup is unversioned and the version is verified from the installed
-   `asmjit/core/build_defs.h`; anything older than 1.25 fails).
-2. `find_package(peview CONFIG)` and, when `VEIN_ENABLE_PEPDB=ON`,
-   `find_package(pdbview CONFIG)`. A partial pepdb install is an error.
-3. Any unresolved dependency is fetched with `FetchContent` from the fork and
-   tag above, unless fetching is disabled.
+Tracking a branch means every fresh configure picks up the newest upstream
+commit, so a build is not byte-for-byte reproducible. To freeze a revision:
 
-Installed packages are forced to `IMPORTED_NO_SYSTEM` so their include paths
-precede stale system/vcpkg copies: an asmjit 1.13 in `vcpkg` cannot shadow the
-resolved 1.25 package.
+```powershell
+cmake --preset x64 -DVEIN_ASMJIT_GIT_TAG=v1.25 -DVEIN_PEPDB_GIT_TAG=v0.1.0
+```
+
+A tag or commit SHA is fetched exactly; only a raw commit SHA disables the
+shallow clone (history is needed to reach it). A parent project that provides
+the target is the other way to pin, without fetching at all.
 
 ## Points to keep in mind
 
-- The `asmjit` fork's master tracks 1.25.0 but has no tags/releases, so the
-  FetchContent pin is a commit; bump `VEIN_ASMJIT_GIT_TAG` and
-  `VEIN_ASMJIT_MIN_VERSION` together.
+- Bumping: leave the tags alone and the next configure takes the latest fork
+  `master` / `main`; clear `out/` (or `_deps/`) if a stale checkout lingers.
 - `PEPDB_BUILD_TESTS` / `PEPDB_BUILD_FUZZERS` are forced `OFF` before the
   fetched pepdb subproject is configured.
-- A parent project that already provides `asmjit::asmjit` (for example
-  VeilHook pinned to the same version) reuses it instead of fetching a second
-  copy, keeping one asmjit per binary (ADR 0003).
+- One asmjit per binary (ADR 0003): an existing `asmjit::asmjit` target is
+  reused rather than fetched a second time.
+- A partial pepdb (`peview::peview` without `pdbview::pdbview`) is a
+  configuration error instead of silently mixing a provided target with a
+  fetched copy.
 - `VEIN_ENABLE_PEPDB=OFF` only drops `pdbview`; PE parsing through `peview` is
   always available.

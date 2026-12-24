@@ -59,21 +59,20 @@ Configure presets: `x64`, `x86`, `clangd` (Ninja + clang-cl, writes
 
 ### Dependencies
 
-`asmjit` (https://github.com/mikay1337/asmjit, 1.25.0) and `pepdb`
-(https://github.com/mikay1337/pepdb, 0.1.0) are resolved with
-`find_package(... CONFIG)` and fetched with `FetchContent` only when no
-package is installed. `peview` (PE parsing) is always linked; `pdbview` (PDB
-symbol resolution) follows `VEIN_ENABLE_PEPDB`. See
-[`thirdparty/README.md`](thirdparty/README.md) for the pins and the
-`VEIN_FETCH_DEPENDENCIES` / `VEIN_USE_SYSTEM_*` options.
+`asmjit` (https://github.com/mikay1337/asmjit) and `pepdb`
+(https://github.com/mikay1337/pepdb) are reused when the parent project already
+defines `asmjit::asmjit` / `peview::peview`, and otherwise fetched with
+`FetchContent` at the latest commit of the fork's default branch (`master` /
+`main`). `peview` (PE parsing) is always linked; `pdbview` (PDB symbol
+resolution) follows `VEIN_ENABLE_PEPDB`. See
+[`thirdparty/README.md`](thirdparty/README.md) for pinning
+(`VEIN_ASMJIT_GIT_TAG` / `VEIN_PEPDB_GIT_TAG`).
 
-Options: `-DVEIN_BUILD_TESTS=ON` (default), `-DVEIN_USE_SYSTEM_ASMJIT=ON` /
-`-DVEIN_USE_SYSTEM_PEPDB=ON` to require installed packages instead of the
-pinned FetchContent fallback, `-DVEIN_FETCH_DEPENDENCIES=OFF` to forbid
-fetching entirely, `-DVEIN_ENABLE_LOG=ON` (default) to compile in the
-`VEIN_LOG*` macros (`-DVEIN_ENABLE_LOG=OFF` compiles them out as no-ops), and
-`-DVEIN_ENABLE_PEPDB=ON` (default) to link `pdbview` for PDB-based resolution
-of internal ntdll symbols.
+Options: `-DVEIN_BUILD_TESTS=ON` (default), `-DVEIN_FETCH_DEPENDENCIES=OFF` to
+forbid fetching (a missing target becomes an error), `-DVEIN_ENABLE_LOG=ON`
+(default) to compile in the `VEIN_LOG*` macros (`-DVEIN_ENABLE_LOG=OFF`
+compiles them out as no-ops), and `-DVEIN_ENABLE_PEPDB=ON` (default) to link
+`pdbview` for PDB-based resolution of internal ntdll symbols.
 
 ### PDB-based ntdll symbol resolution
 
