@@ -1,0 +1,3 @@
+; The failing fixture exports nothing (DllMain returns FALSE); this file
+; only keeps the LIBRARY name consistent with fixture.def.
+LIBRARY vein_fixture_fail

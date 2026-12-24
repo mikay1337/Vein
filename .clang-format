@@ -1,0 +1,111 @@
+# Vein C++ style.
+# Derived from the existing code base: 2-space indent, Allman braces, 120
+# columns, trailing-return types (auto f(...) -> T), left-aligned pointers.
+---
+Language: Cpp
+BasedOnStyle: LLVM
+
+Standard: c++20
+ColumnLimit: 120
+IndentWidth: 2
+TabWidth: 2
+ContinuationIndentWidth: 4
+UseTab: Never
+
+# Allman braces everywhere (namespace, class, function, control flow).
+# BreakBeforeBraces must be `Custom` for the BraceWrapping overrides below to
+# take effect (Allman would ignore them and turn on BeforeLambdaBody).
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterCaseLabel: false
+  AfterClass: true
+  AfterControlStatement: Always
+  AfterEnum: true
+  AfterFunction: true
+  AfterNamespace: true
+  AfterObjCDeclaration: true
+  AfterStruct: true
+  AfterUnion: true
+  AfterExternBlock: true
+  BeforeCatch: true
+  BeforeElse: true
+  BeforeLambdaBody: false
+  BeforeWhile: false
+  IndentBraces: false
+  SplitEmptyFunction: true
+  SplitEmptyRecord: true
+  SplitEmptyNamespace: false
+
+AccessModifierOffset: -1
+IndentAccessModifiers: false
+IndentCaseLabels: false
+IndentCaseBlocks: false
+IndentGotoLabels: false
+NamespaceIndentation: None
+IndentPPDirectives: None
+IndentWrappedFunctionNames: false
+
+# Function/lambda bodies always go multi-line; small enums stay compact.
+AllowShortEnumsOnASingleLine: true
+AllowShortFunctionsOnASingleLine: None
+AllowShortBlocksOnASingleLine: Never
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortLambdasOnASingleLine: Empty
+AllowShortCaseLabelsOnASingleLine: false
+AlwaysBreakTemplateDeclarations: Yes
+AlwaysBreakAfterReturnType: None
+
+# Arguments: align under the open parenthesis when breaking.
+AlignAfterOpenBracket: Align
+AlignOperands: Align
+AlignConsecutiveAssignments: None
+AlignConsecutiveDeclarations: None
+AlignEscapedNewlines: Left
+AlignTrailingComments: true
+# The code base writes `}  // namespace` and `// comment` with two spaces.
+SpacesBeforeTrailingComments: 2
+
+BreakBeforeBinaryOperators: None
+BreakBeforeTernaryOperators: true
+BreakConstructorInitializers: BeforeColon
+BreakInheritanceList: BeforeColon
+PackConstructorInitializers: CurrentLine
+BinPackArguments: true
+BinPackParameters: true
+AllowAllArgumentsOnNextLine: true
+AllowAllParametersOfDeclarationOnNextLine: true
+PenaltyBreakAssignment: 2
+PenaltyBreakBeforeFirstCallParameter: 19
+PenaltyReturnTypeOnItsOwnLine: 60
+
+# Pointers/references bind to the type (`void* p`, `Image& img`).
+PointerAlignment: Left
+ReferenceAlignment: Pointer
+DerivePointerAlignment: false
+
+SpaceBeforeParens: ControlStatements
+SpaceAfterCStyleCast: false
+SpacesInParentheses: false
+SpacesInSquareBrackets: false
+SpacesInAngles: Never
+SpaceInEmptyBlock: false
+SpaceBeforeRangeBasedForLoopColon: true
+SpaceAroundPointerQualifiers: Default
+Cpp11BracedListStyle: true
+
+# Includes: the code base groups them by hand (own header, Windows, std,
+# project) with deliberate ordering, so never reorder or regroup them.
+IncludeBlocks: Preserve
+SortIncludes: Never
+
+# Keep the manual map table / macro-heavy code readable.
+BreakStringLiterals: true
+MaxEmptyLinesToKeep: 1
+EmptyLineBeforeAccessModifier: LogicalBlock
+FixNamespaceComments: true
+ReflowComments: true
+SortUsingDeclarations: Lexicographic
+InsertBraces: false
+RemoveBracesLLVM: false
+SeparateDefinitionBlocks: Leave

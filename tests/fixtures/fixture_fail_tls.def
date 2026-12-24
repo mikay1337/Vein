@@ -1,0 +1,5 @@
+; Undecorated export for the DllMain-FALSE-but-has-TLS fixture.
+LIBRARY vein_fixture_fail_tls
+EXPORTS
+    fail_tls_cb_ran_value
+    fail_thread_local_value
