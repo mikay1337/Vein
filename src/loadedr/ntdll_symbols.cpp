@@ -56,19 +56,15 @@ struct PdbIdentity
 // printed MSB-first, data4 in file order) followed by the age in decimal.
 auto symbol_key(const PdbIdentity& id) -> std::string
 {
-  char buf[64]{};
-  std::snprintf(buf, sizeof(buf), "%08X%04X%04X",
-                static_cast<unsigned>(id.guid[0] | (id.guid[1] << 8)) | (static_cast<unsigned>(id.guid[2]) << 16) |
-                    (static_cast<unsigned>(id.guid[3]) << 24),
-                static_cast<unsigned>(id.guid[4] | (id.guid[5] << 8)),
-                static_cast<unsigned>(id.guid[6] | (id.guid[7] << 8)));
-  std::string key = buf;
-  for (int i = 8; i < 16; ++i)
-  {
-    char b[3]{};
-    std::snprintf(b, sizeof(b), "%02X", id.guid[i]);
-    key += b;
-  }
+  const auto field = [](std::uint8_t lo, std::uint8_t hi) -> unsigned {
+    return static_cast<unsigned>(lo) | (static_cast<unsigned>(hi) << 8);
+  };
+  std::string key = std::format("{:08X}{:04X}{:04X}",
+                                field(id.guid[0], id.guid[1]) | (static_cast<unsigned>(id.guid[2]) << 16) |
+                                    (static_cast<unsigned>(id.guid[3]) << 24),
+                                field(id.guid[4], id.guid[5]), field(id.guid[6], id.guid[7]));
+  for (std::size_t i = 8; i < 16; ++i)
+    key += std::format("{:02X}", id.guid[i]);
   key += std::to_string(id.age);
   return key;
 }
@@ -321,9 +317,9 @@ auto download(const std::string& url, const std::string& dest) -> bool
   HINTERNET connect = ::WinHttpConnect(session, host.c_str(), static_cast<INTERNET_PORT>(port), 0);
   HINTERNET request = nullptr;
   if (connect != nullptr)
-    request = ::WinHttpOpenRequest(connect, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
-                                   WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                   parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0);
+    request =
+        ::WinHttpOpenRequest(connect, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                             parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0);
 
   bool ok = request != nullptr &&
             ::WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
@@ -558,7 +554,6 @@ auto pdb_matches_identity(const std::string& path, const std::uint8_t guid[16]) 
   return false;  // no PDB parser compiled in: nothing can be verified
 #endif
 }
-
 
 auto symbol_cache_dir() -> std::string
 {

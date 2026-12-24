@@ -1,5 +1,5 @@
 #include <cstdint>
-#include <cstdio>
+#include <print>
 #include <vector>
 
 #include <asmjit/core.h>
@@ -20,15 +20,15 @@ template <class Traits>
 bool test_compile_resolver()
 {
   vein::codegen::Compiler<Traits> cc;
-  (void)cc.emit_module<vein::codegen::FindModuleByNameModule<Traits>>();
-  (void)cc.emit_module<vein::codegen::FindExportModule<Traits>>();
-  (void)cc.emit_module<vein::codegen::GetProcAddressModule<Traits>>();
-  (void)cc.emit_module<vein::codegen::LoadLibraryModule<Traits>>();
+  (void)cc.template emit_module<vein::codegen::FindModuleByNameModule<Traits>>();
+  (void)cc.template emit_module<vein::codegen::FindExportModule<Traits>>();
+  (void)cc.template emit_module<vein::codegen::GetProcAddressModule<Traits>>();
+  (void)cc.template emit_module<vein::codegen::LoadLibraryModule<Traits>>();
 
   auto built = cc.finalize();
   if (!built)
   {
-    std::fprintf(stderr, "  finalize failed: %s\n", built.error().message.c_str());
+    std::println(stderr, "  finalize failed: {}", built.error().message);
     return false;
   }
   if (built.value().code.empty())
@@ -94,7 +94,6 @@ bool test_traits()
   return true;
 }
 
-
 // --- in-process runtime probes (M4 regression) ------------------------------
 // The resolver/API shellcode was only byte-checked until M4; executing it
 // in-process catches RIP-relative/alignment bugs immediately.
@@ -111,10 +110,10 @@ template <class Traits>
 bool probe_resolver_runtime()
 {
   vein::codegen::Compiler<Traits> cc;
-  (void)cc.emit_module<vein::codegen::FindModuleByNameModule<Traits>>();
-  (void)cc.emit_module<vein::codegen::FindExportModule<Traits>>();
-  (void)cc.emit_module<vein::codegen::GetProcAddressModule<Traits>>();
-  (void)cc.emit_module<vein::codegen::LoadLibraryModule<Traits>>();
+  (void)cc.template emit_module<vein::codegen::FindModuleByNameModule<Traits>>();
+  (void)cc.template emit_module<vein::codegen::FindExportModule<Traits>>();
+  (void)cc.template emit_module<vein::codegen::GetProcAddressModule<Traits>>();
+  (void)cc.template emit_module<vein::codegen::LoadLibraryModule<Traits>>();
 
   constexpr std::size_t kAlloc = 0x10000;
   void* alloc = ::VirtualAlloc(nullptr, kAlloc, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
@@ -123,7 +122,10 @@ bool probe_resolver_runtime()
   struct Guard
   {
     void* p;
-    ~Guard() { ::VirtualFree(p, 0, MEM_RELEASE); }
+    ~Guard()
+    {
+      ::VirtualFree(p, 0, MEM_RELEASE);
+    }
   } guard{alloc};
 
   auto built = cc.build_at_base(reinterpret_cast<std::uint64_t>(alloc));
@@ -164,20 +166,19 @@ bool probe_resolver_runtime()
       return false;
     const wchar_t kname[] = L"kernel32.dll";
     void* kernel = find_module(kname);
-    std::fprintf(stderr, "FindModuleByName(kernel32.dll) = %p (real %p)\n", kernel,
+    std::println(stderr, "FindModuleByName(kernel32.dll) = {} (real {})", kernel,
                  static_cast<void*>(::GetModuleHandleW(L"kernel32.dll")));
     if (!kernel)
       return false;
     void* raw = find_export(kernel, "LoadLibraryW");
-    std::fprintf(stderr, "FindExport(LoadLibraryW) = %p tagged=%d\n", raw,
+    std::println(stderr, "FindExport(LoadLibraryW) = {} tagged={}", raw,
                  raw && (reinterpret_cast<std::uintptr_t>(raw) & 0x80000000u) != 0);
     void* proc = get_proc(kernel, "LoadLibraryW");
-    std::fprintf(stderr, "GetProcAddress(LoadLibraryW) = %p (real %p)\n", proc,
-                 reinterpret_cast<void*>(&::LoadLibraryW));
+    std::println(stderr, "GetProcAddress(LoadLibraryW) = {} (real {})", proc, reinterpret_cast<void*>(&::LoadLibraryW));
     if (!proc)
       return false;
     void* mod = load_lib(L"kernel32.dll");
-    std::fprintf(stderr, "LoadLibraryW(kernel32.dll) = %p\n", mod);
+    std::println(stderr, "LoadLibraryW(kernel32.dll) = {}", mod);
     return mod != nullptr;
 #else
     return true;
@@ -198,20 +199,19 @@ bool probe_resolver_runtime()
       return false;
     const wchar_t kname[] = L"kernel32.dll";
     void* kernel = find_module(kname);
-    std::fprintf(stderr, "FindModuleByName(kernel32.dll) = %p (real %p)\n", kernel,
+    std::println(stderr, "FindModuleByName(kernel32.dll) = {} (real {})", kernel,
                  static_cast<void*>(::GetModuleHandleW(L"kernel32.dll")));
     if (!kernel)
       return false;
     void* raw = find_export(kernel, "LoadLibraryW");
-    std::fprintf(stderr, "FindExport(LoadLibraryW) = %p tagged=%d\n", raw,
+    std::println(stderr, "FindExport(LoadLibraryW) = {} tagged={}", raw,
                  raw && (reinterpret_cast<std::uintptr_t>(raw) & 0x8000000000000000ull) != 0);
     void* proc = get_proc(kernel, "LoadLibraryW");
-    std::fprintf(stderr, "GetProcAddress(LoadLibraryW) = %p (real %p)\n", proc,
-                 reinterpret_cast<void*>(&::LoadLibraryW));
+    std::println(stderr, "GetProcAddress(LoadLibraryW) = {} (real {})", proc, reinterpret_cast<void*>(&::LoadLibraryW));
     if (!proc)
       return false;
     void* mod = load_lib(L"kernel32.dll");
-    std::fprintf(stderr, "LoadLibraryW(kernel32.dll) = %p\n", mod);
+    std::println(stderr, "LoadLibraryW(kernel32.dll) = {}", mod);
     return mod != nullptr;
 #else
     return true;
@@ -241,10 +241,10 @@ template <class Traits>
 bool probe_resolver_forwarder_apiset()
 {
   vein::codegen::Compiler<Traits> cc;
-  (void)cc.emit_module<vein::codegen::FindModuleByNameModule<Traits>>();
-  (void)cc.emit_module<vein::codegen::FindExportModule<Traits>>();
-  (void)cc.emit_module<vein::codegen::GetProcAddressModule<Traits>>();
-  (void)cc.emit_module<vein::codegen::LoadLibraryModule<Traits>>();
+  (void)cc.template emit_module<vein::codegen::FindModuleByNameModule<Traits>>();
+  (void)cc.template emit_module<vein::codegen::FindExportModule<Traits>>();
+  (void)cc.template emit_module<vein::codegen::GetProcAddressModule<Traits>>();
+  (void)cc.template emit_module<vein::codegen::LoadLibraryModule<Traits>>();
 
   constexpr std::size_t kAlloc = 0x10000;
   void* alloc = ::VirtualAlloc(nullptr, kAlloc, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
@@ -253,7 +253,10 @@ bool probe_resolver_forwarder_apiset()
   struct Guard
   {
     void* p;
-    ~Guard() { ::VirtualFree(p, 0, MEM_RELEASE); }
+    ~Guard()
+    {
+      ::VirtualFree(p, 0, MEM_RELEASE);
+    }
   } guard{alloc};
 
   auto built = cc.build_at_base(reinterpret_cast<std::uint64_t>(alloc));
@@ -275,9 +278,9 @@ bool probe_resolver_forwarder_apiset()
   };
 
 #if defined(_M_X64)
-  using FnFindModule = void*(*)(const wchar_t*);
-  using FnFindExport = void*(*)(void*, const char*);
-  using FnGetProc = void*(*)(void*, const char*);
+  using FnFindModule = void* (*)(const wchar_t*);
+  using FnFindExport = void* (*)(void*, const char*);
+  using FnGetProc = void* (*)(void*, const char*);
   constexpr std::uintptr_t kFwdTag = 0x8000000000000000ull;
 #else
   using FnFindModule = void*(__stdcall*)(const wchar_t*);
@@ -310,7 +313,7 @@ bool probe_resolver_forwarder_apiset()
 
   // Forwarder target is an API-set name absent from PEB->Ldr.
   void* proc = get_proc(kernel, "SleepConditionVariableSRW");
-  std::fprintf(stderr, "GetProcAddress(SleepConditionVariableSRW) = %p (real %p)\n", proc,
+  std::println(stderr, "GetProcAddress(SleepConditionVariableSRW) = {} (real {})", proc,
                reinterpret_cast<void*>(host_get_proc));
   if (!proc)
     return false;
@@ -323,7 +326,7 @@ bool probe_resolver_forwarder_apiset()
   // Control 2: a forwarder whose target IS in PEB->Ldr (NTDLL) keeps resolving.
   auto host_get_proc2 = reinterpret_cast<FARPROC>(::GetProcAddress(host_kernel, "InitializeSListHead"));
   void* proc2 = get_proc(kernel, "InitializeSListHead");
-  std::fprintf(stderr, "GetProcAddress(InitializeSListHead) = %p (real %p)\n", proc2,
+  std::println(stderr, "GetProcAddress(InitializeSListHead) = {} (real {})", proc2,
                reinterpret_cast<void*>(host_get_proc2));
   if (!proc2 || (host_get_proc2 && proc2 != reinterpret_cast<void*>(host_get_proc2)))
     return false;
@@ -354,7 +357,7 @@ int main()
   bool ok = true;
   auto run = [&ok](const char* name, bool (*fn)()) {
     const bool passed = fn();
-    std::fprintf(stderr, "%s: %s\n", name, passed ? "PASS" : "FAIL");
+    std::println(stderr, "{}: {}", name, passed ? "PASS" : "FAIL");
     ok &= passed;
   };
   run("test_traits", &test_traits);
@@ -368,9 +371,9 @@ int main()
 #endif
   if (!ok)
   {
-    std::fprintf(stderr, "codegen_test FAILED\n");
+    std::println(stderr, "codegen_test FAILED");
     return 1;
   }
-  std::fprintf(stdout, "codegen_test OK\n");
+  std::println("codegen_test OK");
   return 0;
 }

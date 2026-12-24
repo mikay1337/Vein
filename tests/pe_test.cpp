@@ -1,7 +1,7 @@
 #include <cassert>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
+#include <print>
 #include <vector>
 
 #include "peview/pe.hpp"
@@ -39,8 +39,8 @@ std::vector<std::uint8_t> make_pe32()
   nt->OptionalHeader.SizeOfHeaders = 0x200;
   nt->OptionalHeader.AddressOfEntryPoint = 0x1000;
 
-  auto* sec = reinterpret_cast<Pe::ImageSectionHeader*>(
-      reinterpret_cast<std::uint8_t*>(&nt->OptionalHeader) + sizeof(Pe::ImageOptionalHeader32));
+  auto* sec = reinterpret_cast<Pe::ImageSectionHeader*>(reinterpret_cast<std::uint8_t*>(&nt->OptionalHeader) +
+                                                        sizeof(Pe::ImageOptionalHeader32));
   std::memcpy(sec->Name, ".text\0\0\0", 8);
   sec->Misc.VirtualSize = 0x100;
   sec->VirtualAddress = 0x1000;
@@ -73,8 +73,8 @@ std::vector<std::uint8_t> make_pe64()
   nt->OptionalHeader.SizeOfHeaders = 0x200;
   nt->OptionalHeader.AddressOfEntryPoint = 0x1000;
 
-  auto* sec = reinterpret_cast<Pe::ImageSectionHeader*>(
-      reinterpret_cast<std::uint8_t*>(&nt->OptionalHeader) + sizeof(Pe::ImageOptionalHeader64));
+  auto* sec = reinterpret_cast<Pe::ImageSectionHeader*>(reinterpret_cast<std::uint8_t*>(&nt->OptionalHeader) +
+                                                        sizeof(Pe::ImageOptionalHeader64));
   std::memcpy(sec->Name, ".text\0\0\0", 8);
   sec->Misc.VirtualSize = 0x100;
   sec->VirtualAddress = 0x1000;
@@ -161,9 +161,9 @@ int main()
   ok &= test_by_offset_bounds();
   if (!ok)
   {
-    std::fprintf(stderr, "pe_test FAILED\n");
+    std::println(stderr, "pe_test FAILED");
     return 1;
   }
-  std::fprintf(stdout, "pe_test OK\n");
+  std::println("pe_test OK");
   return 0;
 }

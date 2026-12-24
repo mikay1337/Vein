@@ -1,5 +1,5 @@
 # Vein clang-tidy configuration.
-# Focus: correctness and lifetime/UB checks for a Windows-targeting C++20
+# Focus: correctness and lifetime/UB checks for a Windows-targeting C++23
 # library that generates x86/x64 machine code and pokes remote memory.
 # Style/naming/format checks are deliberately NOT enabled (clang-format owns
 # formatting; the code base uses trailing return types, `auto` and Allman).

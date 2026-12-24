@@ -7,7 +7,7 @@ exception table, TLS, per-section protection, `DllMain`), executed via
 combinations. No dependency on `InsomniaCore`; only the Windows SDK/ntdll
 and `asmjit`.
 
-- Windows 10/11, MSVC, C++20
+- Windows 10/11, MSVC, C++23
 - Build targets: Win32 (x86) and x64 hosts
 - Single public include: `<vein/vein.hpp>`
 - Static library target: `vein::vein`
@@ -41,6 +41,9 @@ Configure presets: `x64`, `x86`, `clangd` (Ninja + clang-cl, writes
 `x64-release` / `x86-release` run configure+build+test.
 
 ### Tooling (clang-format / clang-tidy / clangd)
+
+The written conventions live in [`docs/coding-standard.md`](docs/coding-standard.md);
+the config files below enforce them.
 
 - `.clang-format` — repo style (2 spaces, Allman, 120 cols, trailing return
   types, left-bound pointers). `clang-format -i <files>` or
@@ -104,7 +107,9 @@ target_link_libraries(my_tool PRIVATE vein::vein)
 ## Quick start
 
 ```cpp
-#include <cstdio>
+#include <charconv>
+#include <print>
+#include <string_view>
 
 #include "vein/vein.hpp"
 
@@ -112,15 +117,22 @@ int main(int argc, char** argv)
 {
   if (argc < 3)
   {
-    std::printf("usage: %s <pid> <dll>\n", argv[0]);
+    std::println("usage: {} <pid> <dll>", argv[0]);
     return 1;
   }
-  const std::uint32_t pid = static_cast<std::uint32_t>(std::atoi(argv[1]));
+  std::uint32_t pid = 0;
+  const std::string_view pid_arg = argv[1];
+  if (const auto [ptr, ec] = std::from_chars(pid_arg.data(), pid_arg.data() + pid_arg.size(), pid);
+      ec != std::errc{} || ptr != pid_arg.data() + pid_arg.size())
+  {
+    std::println(stderr, "invalid pid: {}", pid_arg);
+    return 1;
+  }
 
   auto image = vein::Image::load_file(argv[2]);
   if (!image)
   {
-    std::printf("load failed: %s\n", image.error().message.c_str());
+    std::println(stderr, "load failed: {}", image.error().message);
     return 1;
   }
 
@@ -133,8 +145,7 @@ int main(int argc, char** argv)
       .user_data = reinterpret_cast<std::uintptr_t>(&some_caller_state),  // DllMain lpReserved
       .log = [](vein::LogLevel level, std::string_view msg, void* ctx) {
         (void)ctx;
-        std::printf("[vein %u] %.*s\n", static_cast<unsigned>(level),
-                    static_cast<int>(msg.size()), msg.data());
+        std::println("[vein {}] {}", static_cast<unsigned>(level), msg);
       },
   };
 
@@ -142,16 +153,15 @@ int main(int argc, char** argv)
   if (!result)
   {
     const auto& e = result.error();
-    std::printf("inject failed: %s (code %u, stage %u, nt_status 0x%08X)\n",
-                e.message.c_str(), static_cast<unsigned>(e.code),
-                static_cast<unsigned>(e.stage),
-                static_cast<unsigned>(e.nt_status));
+    std::println(stderr, "inject failed: {} (code {} stage {} nt 0x{:08X})", e.message,
+                 static_cast<unsigned>(e.code), static_cast<unsigned>(e.stage),
+                 static_cast<unsigned>(e.nt_status));
     return 1;
   }
 
-  std::printf("mapped base = 0x%llX, DllMain BOOL = %lld\n",
-              static_cast<unsigned long long>(result.value().image_base_or_module),
-              static_cast<long long>(result.value().module_result));
+  std::println("mapped base = 0x{:X}, DllMain BOOL = {}",
+               static_cast<unsigned long long>(result.value().image_base_or_module),
+               static_cast<long long>(result.value().module_result));
   return 0;
 }
 ```

@@ -52,7 +52,7 @@ diimplementasikan**; status implementasi saat ini tercatat di §14a–§14c.
   penerimaan v1 (§7).
 - Dukungan Linux/macOS atau arsitektur ARM/ARM64.
 - ThreadHijack dari host x86 ke target x64 (tidak didukung, lihat §5.2).
-- API C (v1 hanya C++20).
+- API C (v1 hanya C++23).
 
 ---
 
@@ -92,7 +92,7 @@ Analisis kode legacy menghasilkan temuan berikut yang menjadi dasar kebutuhan Ve
   maupun cross-arch) dan menerima hasil/hasil error yang jelas.
 - **Peneliti keamanan/internal** yang memerlukan manual mapping tanpa memanggil
   `LoadLibrary` target.
-- **Pipeline otomatis** yang memerlukan library statis standalone di proyek C++20
+- **Pipeline otomatis** yang memerlukan library statis standalone di proyek C++23
   dengan build CMake.
 
 Use case utama:
@@ -403,7 +403,7 @@ berlebih.
 
 ### 5.1 Platform & build
 
-- Windows 10/11, MSVC (C++20, `/W4`, `/permissive-`), CMake.
+- Windows 10/11, MSVC (C++23, `/W4`, `/permissive-`), CMake.
 - Dua konfigurasi build host: **Win32 (x86)** dan **x64**.
 - Dependency: Windows SDK, ntdll (resolusi dinamis/definisi minimal sendiri),
   `asmjit` (versi dipin via FetchContent/CMake).

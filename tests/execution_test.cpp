@@ -3,7 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
-#include <cstdio>
+#include <print>
 #include <thread>
 
 #include "vein/core/arch.hpp"
@@ -55,7 +55,7 @@ bool test_thread_create()
   auto process = vein::Process::open(::GetCurrentProcessId());
   if (!process)
   {
-    std::fprintf(stderr, "  open self failed: %s\n", process.error().message.c_str());
+    std::println(stderr, "  open self failed: {}", process.error().message);
     return false;
   }
   vein::remote::RemoteExecutor executor(process.value());
@@ -65,13 +65,13 @@ bool test_thread_create()
                                   reinterpret_cast<std::uint64_t>(&test_routine), 0x1234, options);
   if (!outcome)
   {
-    std::fprintf(stderr, "  NtCreateThreadEx execute failed: %s (nt=0x%x)\n",
-                 outcome.error().message.c_str(), static_cast<unsigned>(outcome.error().nt_status));
+    std::println(stderr, "  NtCreateThreadEx execute failed: {} (nt=0x{:x})", outcome.error().message,
+                 static_cast<unsigned>(outcome.error().nt_status));
     return false;
   }
   if (outcome.value().result != 0x1235)
   {
-    std::fprintf(stderr, "  wrong result: 0x%llx (expected 0x1235)\n",
+    std::println(stderr, "  wrong result: 0x{:x} (expected 0x1235)",
                  static_cast<unsigned long long>(outcome.value().result));
     return false;
   }
@@ -97,12 +97,12 @@ bool test_thread_hijack()
                                     reinterpret_cast<std::uint64_t>(&test_routine), 0x2222, options);
     if (!outcome)
     {
-      std::fprintf(stderr, "  ThreadHijack execute failed: %s (nt=0x%x)\n",
-                   outcome.error().message.c_str(), static_cast<unsigned>(outcome.error().nt_status));
+      std::println(stderr, "  ThreadHijack execute failed: {} (nt=0x{:x})", outcome.error().message,
+                   static_cast<unsigned>(outcome.error().nt_status));
     }
     else if (outcome.value().result != 0x2223)
     {
-      std::fprintf(stderr, "  wrong hijack result: 0x%llx (expected 0x2223)\n",
+      std::println(stderr, "  wrong hijack result: 0x{:x} (expected 0x2223)",
                    static_cast<unsigned long long>(outcome.value().result));
     }
     else
@@ -127,7 +127,7 @@ bool test_thread_select_policy()
   auto expect = [&ok](bool cond, const char* what) {
     if (!cond)
     {
-      std::fprintf(stderr, "  policy FAIL: %s\n", what);
+      std::println(stderr, "  policy FAIL: {}", what);
       ok = false;
     }
   };
@@ -187,7 +187,7 @@ bool test_hijack_keeps_suspended_thread()
   }
   const DWORD previous = ::ResumeThread(victim);
   if (previous != 1)
-    std::fprintf(stderr, "  victim suspend count changed: %lu (expected 1)\n", previous);
+    std::println(stderr, "  victim suspend count changed: {} (expected 1)", previous);
   ok = ok && previous == 1;
   g_stop.store(true);
   ::WaitForSingleObject(spinner, 5000);
@@ -209,13 +209,13 @@ bool test_timeout()
                                   reinterpret_cast<std::uint64_t>(&slow_routine), 0, options);
   if (outcome)
   {
-    std::fprintf(stderr, "  expected Timeout, got success\n");
+    std::println(stderr, "  expected Timeout, got success");
     return false;
   }
   if (outcome.error().code != vein::ErrorCode::Timeout)
   {
-    std::fprintf(stderr, "  expected Timeout code, got %u (%s)\n",
-                 static_cast<unsigned>(outcome.error().code), outcome.error().message.c_str());
+    std::println(stderr, "  expected Timeout code, got {} ({})", static_cast<unsigned>(outcome.error().code),
+                 outcome.error().message);
     return false;
   }
   return true;
@@ -228,7 +228,7 @@ int main()
   bool ok = true;
   auto run = [&ok](const char* name, bool (*fn)()) {
     const bool passed = fn();
-    std::fprintf(stderr, "%s: %s\n", name, passed ? "PASS" : "FAIL");
+    std::println(stderr, "{}: {}", name, passed ? "PASS" : "FAIL");
     ok &= passed;
   };
   run("test_nt_create_thread_ex", &test_thread_create);
@@ -238,9 +238,9 @@ int main()
   run("test_timeout", &test_timeout);
   if (!ok)
   {
-    std::fprintf(stderr, "execution_test FAILED\n");
+    std::println(stderr, "execution_test FAILED");
     return 1;
   }
-  std::fprintf(stdout, "execution_test OK\n");
+  std::println("execution_test OK");
   return 0;
 }

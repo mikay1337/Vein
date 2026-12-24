@@ -29,9 +29,10 @@
 #include <Windows.h>
 
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
+#include <format>
 #include <limits>
+#include <print>
 #include <string>
 #include <vector>
 
@@ -724,7 +725,7 @@ auto clean_data_directories(const Image& image, const RemoteMemory& mem, std::ui
   }
 
   const std::size_t span_size = static_cast<std::size_t>(span_end - span_begin);
-  if (auto pr = mem.protect(image_base + span_begin, span_size, PAGE_READWRITE); !pr)
+  if (auto pr = mem.protect(static_cast<std::uintptr_t>(image_base + span_begin), span_size, PAGE_READWRITE); !pr)
     return Result<void>::err(pr.error());
 
   static constexpr std::uint32_t kCleanDirs[] = {
@@ -754,7 +755,7 @@ auto clean_data_directories(const Image& image, const RemoteMemory& mem, std::ui
     }
   }
 
-  if (auto pr = mem.protect(image_base + span_begin, span_size, PAGE_READONLY); !pr)
+  if (auto pr = mem.protect(static_cast<std::uintptr_t>(image_base + span_begin), span_size, PAGE_READONLY); !pr)
   {
     if (write_result)
       return Result<void>::err(pr.error());
@@ -867,9 +868,8 @@ auto rollback_loader_tls_in_target(Process& process, const RemoteMemory& mem, re
     return Result<std::uint32_t>::err(ran.error());
   if (ran.value() != 1 || status != 0)
   {
-    char text[96]{};
-    std::snprintf(text, sizeof(text), "loader TLS rollback failed (nt 0x%08X)", status);
-    return Result<std::uint32_t>::err(ErrorCode::RemoteError, text);
+    return Result<std::uint32_t>::err(ErrorCode::RemoteError,
+                                      std::format("loader TLS rollback failed (nt 0x{:08X})", status));
   }
   return Result<std::uint32_t>::ok(status);
 }
@@ -895,9 +895,8 @@ auto unload_manual_map_in_target(Process& process, const RemoteMemory& mem, remo
     return Result<std::uint32_t>::err(r.error());
   if (ran.value() != 1 || status != 0)
   {
-    char text[96]{};
-    std::snprintf(text, sizeof(text), "import/exception unload failed (nt 0x%08X)", status);
-    return Result<std::uint32_t>::err(ErrorCode::RemoteError, text);
+    return Result<std::uint32_t>::err(ErrorCode::RemoteError,
+                                      std::format("import/exception unload failed (nt 0x{:08X})", status));
   }
   return Result<std::uint32_t>::ok(status);
 }
@@ -1863,7 +1862,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
       const std::uint64_t end = align_up64(static_cast<std::uint64_t>(sec.virtual_address) + span, page);
       if (end <= start)
         continue;
-      const std::uintptr_t addr = image_base + start;
+      const std::uintptr_t addr = static_cast<std::uintptr_t>(image_base + start);
       const std::size_t size = static_cast<std::size_t>(end - start);
       if (auto pr = mem.protect(addr, size, section_protect(sec.characteristics)); !pr)
         return fail_after_stub(pr.error(), MapStage::Protect);

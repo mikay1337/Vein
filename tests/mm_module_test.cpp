@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <print>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -41,7 +42,7 @@ int g_failures = 0;
 
 void check(bool cond, const char* what)
 {
-  std::printf("  [%s] %s\n", cond ? "ok" : "FAIL", what);
+  std::println("  [{}] {}", cond ? "ok" : "FAIL", what);
   std::fflush(stdout);
   if (!cond)
     ++g_failures;
@@ -68,11 +69,11 @@ struct MappedFixture
   explicit MappedFixture(const vein::Image& img) : image(&img)
   {
     const auto preferred = img.image_base();
-    base = ::VirtualAlloc(reinterpret_cast<void*>(preferred), img.size_of_image(),
+    base = ::VirtualAlloc(reinterpret_cast<void*>(preferred), static_cast<SIZE_T>(img.size_of_image()),
                           MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
     if (base == nullptr)
       return;  // preferred base occupied: the caller reports the failure
-    size = img.size_of_image();
+    size = static_cast<std::size_t>(img.size_of_image());
     auto* dst = static_cast<std::uint8_t*>(base);
     const auto bytes = img.bytes();
     const auto headers = img.size_of_headers() < bytes.size() ? img.size_of_headers() : bytes.size();
@@ -115,8 +116,7 @@ auto mapped_export(void* base, const char* name) -> void*
   const auto ords = *reinterpret_cast<const std::uint32_t*>(exp + 36);
   for (std::uint32_t i = 0; i < num_names; ++i)
   {
-    const auto* entry = reinterpret_cast<const char*>(p + *reinterpret_cast<const std::uint32_t*>(
-                                                               p + names + i * 4));
+    const auto* entry = reinterpret_cast<const char*>(p + *reinterpret_cast<const std::uint32_t*>(p + names + i * 4));
     if (std::strcmp(entry, name) == 0)
     {
       const auto ord = *reinterpret_cast<const std::uint16_t*>(p + ords + i * 2);
@@ -144,7 +144,10 @@ struct StageCode
   StageCode(const StageCode&) = delete;
   auto operator=(const StageCode&) -> StageCode& = delete;
   StageCode() = default;
-  StageCode(StageCode&& other) noexcept : mem(other.mem), built(std::move(other.built)) { other.mem = nullptr; }
+  StageCode(StageCode&& other) noexcept : mem(other.mem), built(std::move(other.built))
+  {
+    other.mem = nullptr;
+  }
   auto operator=(StageCode&& other) noexcept -> StageCode&
   {
     if (this != &other)
@@ -183,15 +186,14 @@ auto build_stages() -> StageCode
   auto built = cc.build_at_base(reinterpret_cast<std::uint64_t>(code.mem));
   if (!built)
   {
-    std::fprintf(stderr, "  build failed: %s\n", built.error().message.c_str());
+    std::println(stderr, "  build failed: {}", built.error().message);
     return code;
   }
   code.built = std::move(built.value());
   const std::size_t data_page = (code.built.code.size() + 0xFFF) & ~static_cast<std::size_t>(0xFFF);
   std::memcpy(code.mem, code.built.code.data(), code.built.code.size());
   if (!code.built.data.empty())
-    std::memcpy(static_cast<std::uint8_t*>(code.mem) + data_page, code.built.data.data(),
-                code.built.data.size());
+    std::memcpy(static_cast<std::uint8_t*>(code.mem) + data_page, code.built.data.data(), code.built.data.size());
   return code;
 }
 
@@ -199,7 +201,10 @@ auto build_stages() -> StageCode
 struct ProbeContext
 {
   std::uint8_t raw[0x100]{};
-  auto stage() const -> std::uint32_t { return *reinterpret_cast<const std::uint32_t*>(raw + 0x0C); }
+  auto stage() const -> std::uint32_t
+  {
+    return *reinterpret_cast<const std::uint32_t*>(raw + 0x0C);
+  }
 };
 
 template <class Traits>
@@ -289,24 +294,19 @@ auto heap_usage() -> HeapUsage
 // zero-fill part must come from the allocation; with HeapAlloc flags 0 it holds
 // whatever the heap last stored.
 template <class Traits>
-void force_tls_zero_fill(void* base, const vein::Image& image, std::size_t template_bytes,
-                         std::size_t zero_fill_bytes)
+void force_tls_zero_fill(void* base, const vein::Image& image, std::size_t template_bytes, std::size_t zero_fill_bytes)
 {
   auto* dir = static_cast<std::uint8_t*>(base) + image.directory(9).rva;
   if constexpr (Traits::is_x64)
   {
-    *reinterpret_cast<std::uint64_t*>(dir + 0x08) =
-        *reinterpret_cast<std::uint64_t*>(dir + 0x00) + template_bytes;
-    *reinterpret_cast<std::uint32_t*>(dir + 0x20) =
-        static_cast<std::uint32_t>(zero_fill_bytes);
+    *reinterpret_cast<std::uint64_t*>(dir + 0x08) = *reinterpret_cast<std::uint64_t*>(dir + 0x00) + template_bytes;
+    *reinterpret_cast<std::uint32_t*>(dir + 0x20) = static_cast<std::uint32_t>(zero_fill_bytes);
   }
   else
   {
     *reinterpret_cast<std::uint32_t*>(dir + 0x04) =
-        *reinterpret_cast<std::uint32_t*>(dir + 0x00) +
-        static_cast<std::uint32_t>(template_bytes);
-    *reinterpret_cast<std::uint32_t*>(dir + 0x10) =
-        static_cast<std::uint32_t>(zero_fill_bytes);
+        *reinterpret_cast<std::uint32_t*>(dir + 0x00) + static_cast<std::uint32_t>(template_bytes);
+    *reinterpret_cast<std::uint32_t*>(dir + 0x10) = static_cast<std::uint32_t>(zero_fill_bytes);
   }
 }
 
@@ -424,7 +424,7 @@ void dirty_heap(std::size_t bytes)
 
 int main()
 {
-  std::printf("vein mm_module_test\n");
+  std::println("vein mm_module_test");
 #if defined(_M_X64)
   using Traits = vein::codegen::TraitsX64;
   using StageFn = std::uintptr_t (*)(vein::codegen::ManualMapRequest<Traits>*);
@@ -434,7 +434,7 @@ int main()
   using StageFn = std::uintptr_t(__stdcall*)(vein::codegen::ManualMapRequest<Traits>*);
   constexpr const char* kFixture = "vein_fixture_native.dll";
 #else
-  std::printf("  [skip] unsupported host arch\n");
+  std::println("  [skip] unsupported host arch");
   return 0;
 #endif
 
@@ -443,14 +443,14 @@ int main()
   auto loaded = vein::Image::load_file(path);
   if (!loaded)
   {
-    std::printf("  [FAIL] load fixture %s\n", path.string().c_str());
+    std::println("  [FAIL] load fixture {}", path.string());
     return 1;
   }
   const auto& image = loaded.value();
 
   // ---- LoaderLock (standalone) -------------------------------------------
   {
-    std::printf("LoaderLock\n");
+    std::println("LoaderLock");
     auto code = build_stages<Traits, vein::codegen::MmLoaderLockModule<Traits>>();
     check(code.mem != nullptr && !code.built.code.empty(), "stage emitted");
     auto fn = reinterpret_cast<StageFn>(code.addr_of("ManualMap::LoaderLock"));
@@ -459,7 +459,7 @@ int main()
     MappedFixture mapped(image);
     if (!mapped.base)
     {
-      std::printf("  [FAIL] fixture preferred base unavailable\n");
+      std::println("  [FAIL] fixture preferred base unavailable");
       ++g_failures;
     }
     else
@@ -490,7 +490,7 @@ int main()
 
   // ---- Imports (standalone) ---------------------------------------------
   {
-    std::printf("Imports\n");
+    std::println("Imports");
     auto code = build_stages<Traits, vein::codegen::MmImportsModule<Traits>>();
     auto fn = reinterpret_cast<StageFn>(code.addr_of("ManualMap::Imports"));
     MappedFixture mapped(image);
@@ -506,7 +506,7 @@ int main()
       const auto result = fn(&state.req);
       check(result != 0, "imports resolved");
       if (result == 0)
-        std::printf("  status=0x%08X stage=%u\n", state.status, state.context.stage());
+        std::println("  status=0x{:08X} stage={}", state.status, state.context.stage());
       using FnU32 = std::uint32_t(__stdcall*)();
       auto magic = reinterpret_cast<FnU32>(mapped_export(mapped.base, "magic_value"));
       check(magic != nullptr && magic() == 0x4D414749u, "imported/exported code runs");
@@ -515,7 +515,7 @@ int main()
 
   // ---- Exception (standalone) -------------------------------------------
   {
-    std::printf("Exception\n");
+    std::println("Exception");
     auto code = build_stages<Traits, vein::codegen::MmExceptionModule<Traits>>();
     auto fn = reinterpret_cast<StageFn>(code.addr_of("ManualMap::Exception"));
     MappedFixture mapped(image);
@@ -531,7 +531,7 @@ int main()
       const auto result = fn(&state.req);
       check(result != 0, "function table registered");
       if (result == 0)
-        std::printf("  status=0x%08X stage=%u\n", state.status, state.context.stage());
+        std::println("  status=0x{:08X} stage={}", state.status, state.context.stage());
     }
   }
 
@@ -542,7 +542,7 @@ int main()
   // both (FreeLibrary + RtlDeleteFunctionTable), returning the process to its
   // baseline. A pre-loaded version.dll must keep its reference (never freed).
   {
-    std::printf("Imports/Exception unload\n");
+    std::println("Imports/Exception unload");
     auto fail_loaded = vein::Image::load_file(exe_dir() / "vein_fixture_fail.dll");
     check(fail_loaded.success(), "fail fixture loads");
     if (fail_loaded)
@@ -570,7 +570,7 @@ int main()
         const auto imports_result = imports_fn(&state.req);
         check(imports_result != 0, "imports stage resolves the fixture");
         if (imports_result == 0)
-          std::printf("  status=0x%08X stage=%u\n", state.status, state.context.stage());
+          std::println("  status=0x{:08X} stage={}", state.status, state.context.stage());
         check(::GetModuleHandleW(L"version.dll") != nullptr, "version.dll loaded by the imports stage");
         if (!version_loaded)
           check(unload.import_count >= 1, "module loaded by this run is recorded");
@@ -615,7 +615,7 @@ int main()
 
   // ---- TLS (standalone, manual fallback path) ---------------------------
   {
-    std::printf("Tls (manual fallback)\n");
+    std::println("Tls (manual fallback)");
     auto code = build_stages<Traits, vein::codegen::MmTlsModule<Traits>>();
     auto fn = reinterpret_cast<StageFn>(code.addr_of("ManualMap::Tls"));
     MappedFixture mapped(image);
@@ -654,7 +654,7 @@ int main()
       }
       else
       {
-        std::printf("  status=0x%08X stage=%u\n", state.status, state.context.stage());
+        std::println("  status=0x{:08X} stage={}", state.status, state.context.stage());
       }
     }
   }
@@ -664,11 +664,11 @@ int main()
   // created by LdrpHandleTlsData and must be removed again by the gated
   // LdrpReleaseTlsEntry, returning LdrpTlsList to its baseline count.
   {
-    std::printf("Tls (loader-owned) + rollback\n");
+    std::println("Tls (loader-owned) + rollback");
     const auto loader = resolve_loader_symbols();
     if (!loader.handler_pair || !loader.rollback)
     {
-      std::printf("  [skip] loader symbols unavailable in this build\n");
+      std::println("  [skip] loader symbols unavailable in this build");
     }
     else
     {
@@ -717,20 +717,20 @@ int main()
           const auto tls_result = tls_fn(&state.req);
           check(tls_result != 0, "loader-owned TLS adopted");
           if (tls_result == 0)
-            std::printf("  note: TLS stage failed (stage %u, status 0x%08X)\n", state.context.stage(), state.status);
+            std::println("  note: TLS stage failed (stage {}, status 0x{:08X})", state.context.stage(), state.status);
           const int adopted = tls_node_count(loader.tls_list);
           check(adopted == baseline + 1, "loader node added to LdrpTlsList");
 
           const auto rel_result = rel_fn(&state.req);
           check(rel_result == 1, "release stage reports success");
           if (rel_result != 1)
-            std::printf("  release status=0x%08X\n", release_status);
+            std::println("  release status=0x{:08X}", release_status);
           else
             check(release_status == 0, "release NTSTATUS is success");
           const int after = tls_node_count(loader.tls_list);
           check(after == baseline, "LdrpTlsList back to baseline after rollback");
           if (after != baseline)
-            std::printf("  baseline=%d adopted=%d after=%d\n", baseline, adopted, after);
+            std::println("  baseline={} adopted={} after={}", baseline, adopted, after);
           ::VirtualFree(dummy, 0, MEM_RELEASE);
         }
       }
@@ -744,7 +744,7 @@ int main()
   // dirties the heap with the same size class, and then requires the slot to
   // read 0. With HeapAlloc flags 0 the block is heap garbage.
   {
-    std::printf("Tls (manual fallback, SizeOfZeroFill)\n");
+    std::println("Tls (manual fallback, SizeOfZeroFill)");
     auto code = build_stages<Traits, vein::codegen::MmTlsModule<Traits>>();
     auto fn = reinterpret_cast<StageFn>(code.addr_of("ManualMap::Tls"));
     MappedFixture mapped(image);
@@ -814,7 +814,7 @@ int main()
       }
       else
       {
-        std::printf("  status=0x%08X stage=%u\n", state.status, state.context.stage());
+        std::println("  status=0x{:08X} stage={}", state.status, state.context.stage());
       }
     }
   }
@@ -824,7 +824,7 @@ int main()
   // already allocated by then, so the failed install must free it instead of
   // leaking it (the request never publishes it).
   {
-    std::printf("Tls (manual fallback, slot exhaustion)\n");
+    std::println("Tls (manual fallback, slot exhaustion)");
     auto code = build_stages<Traits, vein::codegen::MmTlsModule<Traits>>();
     auto fn = reinterpret_cast<StageFn>(code.addr_of("ManualMap::Tls"));
     MappedFixture mapped(image);
@@ -863,12 +863,11 @@ int main()
 
   // ---- DllMain (standalone) --------------------------------------------
   {
-    std::printf("DllMain\n");
+    std::println("DllMain");
     // DllMain of an MSVC DLL enters _DllMainCRTStartup, which calls imported
     // CRT/kernel32 functions, so the imports stage must run first on the same
     // mapped copy (otherwise its IAT still holds unresolved name RVAs).
-    auto code = build_stages<Traits, vein::codegen::MmImportsModule<Traits>,
-                             vein::codegen::MmDllMainModule<Traits>>();
+    auto code = build_stages<Traits, vein::codegen::MmImportsModule<Traits>, vein::codegen::MmDllMainModule<Traits>>();
     auto imports_fn = reinterpret_cast<StageFn>(code.addr_of("ManualMap::Imports"));
     auto fn = reinterpret_cast<StageFn>(code.addr_of("ManualMap::DllMain"));
     MappedFixture mapped(image);
@@ -884,7 +883,7 @@ int main()
       const auto imports_result = imports_fn(&state.req);
       check(imports_result != 0, "dllmain prerequisites: imports resolved");
       if (imports_result == 0)
-        std::printf("  status=0x%08X stage=%u\n", state.status, state.context.stage());
+        std::println("  status=0x{:08X} stage={}", state.status, state.context.stage());
       const auto result = fn(&state.req);
       check(result != 0, "DllMain returned TRUE");
       check(state.dllmain_result != 0, "BOOL written through the result slot");
@@ -899,7 +898,7 @@ int main()
 
   // ---- Composed pipeline ------------------------------------------------
   {
-    std::printf("ManualMap (composed)\n");
+    std::println("ManualMap (composed)");
     auto code = build_stages<Traits, vein::codegen::ManualMapModule<Traits>>();
     auto fn = reinterpret_cast<StageFn>(code.addr_of("ManualMap"));
     MappedFixture mapped(image);
@@ -915,10 +914,10 @@ int main()
       const auto result = fn(&state.req);
       check(result == reinterpret_cast<std::uintptr_t>(mapped.base), "composed pipeline returns image base");
       if (result != reinterpret_cast<std::uintptr_t>(mapped.base))
-        std::printf("  result=0x%llX base=0x%llX\n", static_cast<unsigned long long>(result),
-                    static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(mapped.base)));
+        std::println("  result=0x{:X} base=0x{:X}", static_cast<unsigned long long>(result),
+                     static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(mapped.base)));
       if (result == 0)
-        std::printf("  status=0x%08X stage=%u\n", state.status, state.context.stage());
+        std::println("  status=0x{:08X} stage={}", state.status, state.context.stage());
       using FnU32 = std::uint32_t(__stdcall*)();
       auto tag = reinterpret_cast<FnU32>(mapped_export(mapped.base, "dllmain_tag_value"));
       check(tag != nullptr && tag() == 0xD11A11u, "composed: DllMain ran");
@@ -931,7 +930,7 @@ int main()
 
   // ---- Composed pipeline under the loader lock --------------------------
   {
-    std::printf("ManualMap (composed, loader lock)\n");
+    std::println("ManualMap (composed, loader lock)");
     auto code = build_stages<Traits, vein::codegen::ManualMapModule<Traits>>();
     auto fn = reinterpret_cast<StageFn>(code.addr_of("ManualMap"));
     MappedFixture mapped(image);
@@ -947,7 +946,7 @@ int main()
       const auto result = fn(&state.req);
       check(result != 0, "pipeline succeeds under the lock");
       if (result == 0)
-        std::printf("  status=0x%08X stage=%u\n", state.status, state.context.stage());
+        std::println("  status=0x{:08X} stage={}", state.status, state.context.stage());
       // The composed pipeline releases the lock in the final stage epilogue
       // (success path) and clears the held flag.
       check(state.req.loader_lock_held == 0, "lock released and flag cleared");
@@ -956,6 +955,9 @@ int main()
   }
 #endif
 
-  std::printf(g_failures == 0 ? "all stage checks passed\n" : "%d check(s) failed\n", g_failures);
+  if (g_failures == 0)
+    std::println("all stage checks passed");
+  else
+    std::println("{} check(s) failed", g_failures);
   return g_failures == 0 ? 0 : 1;
 }
