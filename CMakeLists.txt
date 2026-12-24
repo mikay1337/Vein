@@ -1,40 +1,25 @@
 cmake_minimum_required(VERSION 3.24)
 project(Vein LANGUAGES CXX)
 
-include(FetchContent)
-
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Static asmjit: the vein library ships .lib files, so test/consuming
-# executables must not depend on asmjit.dll at runtime.
-set(ASMJIT_STATIC ON CACHE BOOL "Build asmjit as a static library" FORCE)
 set(BUILD_SHARED_LIBS OFF)
 
 option(VEIN_BUILD_TESTS "Build Vein tests" ON)
-option(VEIN_USE_SYSTEM_ASMJIT "Use system asmjit instead of FetchContent" OFF)
 option(VEIN_ENABLE_LOG "Compile in the VEIN_LOG* user log macros (std::format)" ON)
-# pdbview (vendored pepdb): resolves internal ntdll symbols from PDB files.
-# ON by default because the loader-owned TLS path needs it; set OFF to build
-# Vein with the legacy hard-coded gate table only.
-option(VEIN_ENABLE_PEPDB "Vendor pepdb for PDB-based ntdll symbol resolution" ON)
+# pdbview (pepdb): resolves internal ntdll symbols from PDB files. ON by
+# default because the loader-owned TLS path needs it; set OFF to build Vein
+# with the legacy hard-coded gate table only.
+option(VEIN_ENABLE_PEPDB "Use pepdb for PDB-based ntdll symbol resolution" ON)
 
-# asmjit: repo has no releases/tags; pin to a known-good master commit below.
-if(NOT VEIN_USE_SYSTEM_ASMJIT)
-  FetchContent_Declare(
-    asmjit
-    GIT_REPOSITORY https://github.com/asmjit/asmjit.git
-    GIT_TAG c5e044a02494a0f01c2399940b7cd50e59880d67
-    GIT_SHALLOW TRUE
-  )
-  FetchContent_MakeAvailable(asmjit)
-else()
-  find_package(asmjit REQUIRED)
-endif()
-
-# Vendored thirdparty dependencies (pepdb/pdbview when VEIN_ENABLE_PEPDB).
-add_subdirectory(thirdparty)
+# Third-party dependencies: find_package() first, FetchContent fallback.
+# Declares VEIN_USE_SYSTEM_ASMJIT / VEIN_USE_SYSTEM_PEPDB /
+# VEIN_FETCH_DEPENDENCIES and resolves asmjit::asmjit plus peview::peview /
+# pdbview::pdbview. Included from the root scope so the imported targets are
+# visible to the targets defined below.
+include(cmake/vein_dependencies.cmake)
 
 add_library(vein STATIC)
 add_library(vein::vein ALIAS vein)

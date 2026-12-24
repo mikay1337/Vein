@@ -123,7 +123,7 @@ Use case utama:
 
 ### 4.2 FR-2 Parser PE
 
-Vein memakai `peview` dari `thirdparty/pepdb` (header `peview/pe.hpp`,
+Vein memakai `peview` dari `pepdb` (header `peview/pe.hpp`,
 `namespace Pe`) sebagai satu-satunya PE parser, dipakai host-side. `vein::Image`
 membungkus buffer + `Pe::PeView<Arch::X32|X64, ImgType::File>` (arch eksplisit
 per target, bukan `Arch::Native`) dan melakukan validasi ketat sebelum view

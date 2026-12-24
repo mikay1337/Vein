@@ -57,13 +57,23 @@ Configure presets: `x64`, `x86`, `clangd` (Ninja + clang-cl, writes
   `CompileFlags.CompilationDatabase` to `out/clangd-x86` to analyse the
   32-bit build.
 
-Options: `-DVEIN_BUILD_TESTS=ON` (default), `-DVEIN_USE_SYSTEM_ASMJIT=ON`
-to use a system asmjit instead of the pinned FetchContent copy,
-`-DVEIN_ENABLE_LOG=ON` (default) to compile in the `VEIN_LOG*` macros
-(`-DVEIN_ENABLE_LOG=OFF` compiles them out as no-ops), and
-`-DVEIN_ENABLE_PEPDB=ON` (default) to link the vendored `thirdparty/pepdb`
-`pdbview` used for PDB-based resolution of internal ntdll symbols (the
-vendored `peview` PE parser is always linked).
+### Dependencies
+
+`asmjit` (https://github.com/mikay1337/asmjit, 1.25.0) and `pepdb`
+(https://github.com/mikay1337/pepdb, 0.1.0) are resolved with
+`find_package(... CONFIG)` and fetched with `FetchContent` only when no
+package is installed. `peview` (PE parsing) is always linked; `pdbview` (PDB
+symbol resolution) follows `VEIN_ENABLE_PEPDB`. See
+[`thirdparty/README.md`](thirdparty/README.md) for the pins and the
+`VEIN_FETCH_DEPENDENCIES` / `VEIN_USE_SYSTEM_*` options.
+
+Options: `-DVEIN_BUILD_TESTS=ON` (default), `-DVEIN_USE_SYSTEM_ASMJIT=ON` /
+`-DVEIN_USE_SYSTEM_PEPDB=ON` to require installed packages instead of the
+pinned FetchContent fallback, `-DVEIN_FETCH_DEPENDENCIES=OFF` to forbid
+fetching entirely, `-DVEIN_ENABLE_LOG=ON` (default) to compile in the
+`VEIN_LOG*` macros (`-DVEIN_ENABLE_LOG=OFF` compiles them out as no-ops), and
+`-DVEIN_ENABLE_PEPDB=ON` (default) to link `pdbview` for PDB-based resolution
+of internal ntdll symbols.
 
 ### PDB-based ntdll symbol resolution
 
@@ -75,7 +85,7 @@ hard-coded RVA table:
    ntdll headers,
 2. look the PDB up in the local cache, else download it from the Microsoft
    symbol server,
-3. parse it with `pdbview` (vendored pepdb) and read both RVAs.
+3. parse it with `pdbview` (pepdb) and read both RVAs.
 
 The in-target stub still re-validates the handler's prologue bytes before
 calling it, so a bad resolution can never be executed - it falls back to the
@@ -575,5 +585,5 @@ risks).
 
 ## License
 
-MIT - see [`LICENSE`](LICENSE). Vendored and fetched third-party components
+MIT - see [`LICENSE`](LICENSE). Fetched and installed third-party components
 (pepdb, asmjit) keep their own licenses.
