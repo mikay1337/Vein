@@ -1,9 +1,10 @@
 # PRD — Vein
 
-**Status:** v1 selesai (M0-M6); M7 selesai; M8 ditunda (`docs/M8-NOTES.md`); M9 selesai dengan backlog terbuka (`docs/M9.md`)
+**Status:** v1 selesai (M0-M6); M7 selesai; M8 ditunda (`docs/M8-NOTES.md`); M9 selesai (M9.0-M9.8 + backlog C1-C8, lihat `docs/M9.md`)
 **Branch:** `dev`
 **Tanggal:** 2026-12-18
-**Referensi:** kode legacy `Injector/` (branch `main`)
+**Referensi:** kode legacy `Injector/` (hanya ada di branch `main`; tidak lagi
+ada di branch pengembangan)
 
 ---
 
@@ -122,22 +123,25 @@ Use case utama:
 
 ### 4.2 FR-2 Parser PE
 
-Vein memakai `pe/` (header-only, `namespace Pe`) sebagai satu-satunya PE parser,
-dipakai host-side. `vein::Image` membungkus buffer + `Pe::PeView<Arch::X32|X64,
-ImgType::File>` (arch eksplisit per target, bukan `Arch::Native`) dan melakukan
-validasi ketat sebelum view dipakai.
+Vein memakai `peview` dari `thirdparty/pepdb` (header `peview/pe.hpp`,
+`namespace Pe`) sebagai satu-satunya PE parser, dipakai host-side. `vein::Image`
+membungkus buffer + `Pe::PeView<Arch::X32|X64, ImgType::File>` (arch eksplisit
+per target, bukan `Arch::Native`) dan melakukan validasi ketat sebelum view
+dipakai.
 
 - Mendukung PE32 dan PE32+.
 - Validasi bounds untuk DOS/NT header, section table, data directory, dan tabel
-  import/relokasi; menolak image invalid/terpotong dengan error deskriptif.
+  import/relokasi (dilakukan peview); menolak image invalid/terpotong dengan
+  error deskriptif.
 - Iterasi relocation: `HIGHLOW` (x86), `DIR64` (x64).
 - Iterasi import (name & ordinal) dan delay import, termasuk fallback
-  `OriginalFirstThunk == 0` dan descriptor delay-import non-RVA-based.
-- Ekstraksi: header, section, load config (`SecurityCookie`; membutuhkan tambahan
-  `pe_load_config.hpp`), TLS directory, exception directory (x64), entry point RVA.
-- Hardening `pe/`: bounds-check `by_offset`/`by_rva`, validasi section table,
-  guard pada iterator `Relocs`/`Imports`/`Exceptions`, dan perbandingan nama export
-  yang aman.
+  `OriginalFirstThunk == 0` dan descriptor delay-import non-RVA-based
+  (dilakukan peview).
+- Ekstraksi: header, section, TLS directory, dan entry point RVA dari
+  `Pe::PeView`. Data directory (termasuk exception dan load config) dibaca
+  langsung dari optional header.
+- `pe/` lama (parser in-house) sudah dihapus; satu-satunya sumber parsing PE
+  kini peview.
 
 ### 4.3 FR-3 Sumber DLL (`Image`)
 
@@ -379,7 +383,7 @@ berlebih.
 | Imports | Normal + delay import via resolver target; tangani ordinal; validasi batas IAT | Terimplementasi (M4) |
 | Delayed imports | Normalisasi descriptor VA-based → RVA-based host-side, lalu walk in-target | Terimplementasi (M4) |
 | SEH support | x64: `RtlAddFunctionTable`; x86: registrasi frame-based SEH/`RtlAddVectoredExceptionHandler` yang tervalidasi | x64 terimplementasi (M4); x86 frame-based SEH tervalidasi test `seh_probe_value` (M9.7) |
-| TLS initialization | Loader-owned: `LdrpHandleTlsData` pada dummy entry yang tidak di-link ke `PEB->Ldr`, node `LdrpTlsList` + callback eksplisit | Manual per-thread terimplementasi (M4); loader-owned sukses terimplementasi (M9.6, gate exact-build/PDB + fallback manual, dua jalur penempatan metadata). Rollback TLS loader-owned belum ada dan menjadi **P0-1** di `docs/M9.md` |
+| TLS initialization | Loader-owned: `LdrpHandleTlsData` pada dummy entry yang tidak di-link ke `PEB->Ldr`, node `LdrpTlsList` + callback eksplisit | Manual per-thread terimplementasi (M4); loader-owned sukses terimplementasi (M9.6, gate exact-build/PDB + fallback manual, dua jalur penempatan metadata); rollback node loader-owned terimplementasi (M9 C2/C3: `release_image` men-unlink node lewat `LdrpReleaseTlsEntry` yang terverifikasi) |
 | Security cookie initialization | Regenerasi `__security_cookie` yang selaras dan tulis ke VA-nya; perbarui field LoadConfig | Terimplementasi (M4) |
 | Loader lock | Pegang `LdrpLoaderLock`/`RtlAcquireLoaderLock` selama tahap yang menyentuh loader state (imports/TLS/entry), lepas sebelum return | Terimplementasi (M9.4): `LdrLockLoaderLock`/`LdrUnlockLoaderLock` dipegang sebelum Imports, dilepas di epilogue |
 | Shift image | Geser seluruh citra termap (`base + shift`) dengan relokasi diterapkan terhadap base tergeser; berguna untuk menghindari tabrakan alamat | Terimplementasi (M9.3): alokasi+copy dengan prefix `PAGE_NOACCESS` |
@@ -443,7 +447,7 @@ include/vein/
   vein.hpp
   core/{result,error,handle,arch,options}.hpp
   nt/{ntdll,structs}.hpp
-  pe/{image,reloc,imports}.hpp
+  pe/image.hpp
   process/{process,memory,snapshot}.hpp
   codegen/{compiler,module,symbol,traits_x86,traits_x64}.hpp
   remote/{stub,context}.hpp
@@ -519,7 +523,7 @@ Keputusan kunci:
 | M6 | Hardening: stress test, failure-path test, dokumentasi akhir | Kriteria penerimaan terpenuhi |
 | M7 | Metode injeksi loader: `LoadLibraryExW` (flag), `LdrLoadDll`; internal `LdrpLoadDll`/`LdrpLoadDllInternal` ter-gate | Integration test loader |
 | M8 | Metode eksekusi tambahan: `QueueUserAPC`, `SetWindowsHookEx`, `KernelCallback`, `FakeVEH` — **ditunda** (WIP di branch `wip/m8-execution-methods`, lihat `docs/M8-NOTES.md`) | Integration test eksekusi baru |
-| M9 | Fitur ManualMap tambahan: section mapping, loader lock, shift image, clean data directories, TLS loader-owned (jalur sukses; rollback = P0-1 di `docs/M9.md`), SEH x86 - **selesai (M9.0-M9.8)** | Integration test ManualMap lanjutan |
+| M9 | Fitur ManualMap tambahan: section mapping, loader lock, shift image, clean data directories, TLS loader-owned (jalur sukses + rollback), SEH x86 - **selesai (M9.0-M9.8 + C1-C8)** | Integration test ManualMap lanjutan |
 
 ---
 
@@ -532,26 +536,30 @@ Keputusan kunci:
 | Keterbatasan pointer 32-bit host saat mengakses target x64 >4 GB | Fitur gagal senyap | Kebijakan alokasi low + validasi alamat + error `RemoteAddressOutOfRange` |
 | Thread hijack mengganggu thread kritis | Target crash | Kriteria seleksi thread + rollback + verifikasi RIP/EIP sebelum free |
 | Perbedaan model exception SEH x86 vs x64 | Exception x86 tidak punya `RUNTIME_FUNCTION` | Frame-based SEH diverifikasi fixture (M9.7); x64 tetap `RtlAddFunctionTable`; uji cross-arch x64→x86 |
-| API internal ntdll (`LdrpLoadDll`, `LdrpLoadDllInternal`, `LdrpHandleTlsData`) berubah antar build Windows | RVA/signature salah → crash target | Gate TimeDateStamp ntdll target + validasi prologue; fallback manual/error eksplisit; tidak pernah menebak alamat |
+| API internal ntdll (`LdrpLoadDll`, `LdrpLoadDllInternal`, `LdrpHandleTlsData`) berubah antar build Windows | RVA/signature salah → crash target | Resolusi simbol dari PDB target + validasi prologue in-target (fallback: tabel exact-build TimeDateStamp); fallback manual/error eksplisit; tidak pernah menebak alamat |
 | Metode eksekusi non-thread (`SetWindowsHookEx`, `KernelCallback`, `FakeVEH`) bergantung GUI-thread / undocumented callback / exception terpicu | Hang, proses target mati, atau stub UAF | Prasyarat terverifikasi sebelum trigger; timeout + quarantine (tidak free) pada keraguan; uji terisolasi per metode |
 | Clean data directories / shift image menyentuh citra setelah DllMain | Merusak IAT/tabel exception yang sudah terdaftar | Jalankan setelah Protect; jangan sentuh direktori yang masih direferensikan runtime; verifikasi fixture |
-| Rollback TLS loader-owned setelah `LdrpHandleTlsData` berhasil | Dangling pointer di `PEB->Ldr`/`LdrpTlsList` atau double-free; `LdrpTlsList` bertambah satu node per injeksi | **P0-1** di `docs/M9.md`; sampai selesai hasil loader-owned tidak boleh di-release dan kegagalan pasca-TLS me-leak eksplisit |
+| Rollback TLS loader-owned setelah `LdrpHandleTlsData` berhasil | Dangling pointer di `PEB->Ldr`/`LdrpTlsList` atau double-free; `LdrpTlsList` bertambah satu node per injeksi | **Teratasi (M9 C2/C3)**: rollback lewat `LdrpReleaseTlsEntry` yang terverifikasi; bila gate tidak tersedia, hasil loader-owned tetap tidak boleh di-release dan kegagalan pasca-TLS me-leak eksplisit |
 
 ---
 
 ## 10. Alur Kerja Branch
 
-- `main`: kode legacy `Injector/` (baseline stabil).
+- `main`: kode legacy `Injector/` (baseline stabil, satu-satunya tempat kode
+  legacy berada).
 - `dev`: seluruh pekerjaan pengembangan Vein dan artefak AI agent (PRD, rencana,
-  catatan agent, serta `pe/`) berada di branch ini.
+  catatan agent) berada di branch ini. Kode legacy `Injector/` tidak di-carried
+  di sini; rujuk branch `main` bila perlu.
 
 ## 11. Catatan Implementasi (M0, 2026-12-18)
 
 - Skeleton CMake standalone + `asmjit` via FetchContent, build host x64 dan x86.
 - Fondasi: `Result/Error`, `Handle`, resolver ntdll dinamis, `Process`,
-  `RemoteMemory`, `vein::Image` berbasis `pe/`, dan facade `vein::inject`.
+  `RemoteMemory`, `vein::Image` berbasis parser PE (`pe/` in-house saat itu,
+  kini `peview`), dan facade `vein::inject`.
 - `pe/` di-hardening (bounds-check, guard iterator, fallback thunk/delay-import)
-  dan ditambah `pe_load_config.hpp`.
+  dan ditambah `pe_load_config.hpp`. (Historis; `pe/` sudah dihapus dan diganti
+  `peview`.)
 - Engine injeksi (codegen + remote stub) menyusul pada milestone M2–M4; saat ini
   `vein::inject` mengembalikan `ErrorCode::Unsupported` setelah validasi.
 - **Status v1 akhir (M6):** seluruh scope v1 selesai (M0–M6). Fitur post-v1
@@ -679,11 +687,10 @@ Keputusan kunci:
     dipindai (`VirtualQuery`); tidak ada halaman `PAGE_EXECUTE_READWRITE`
     maupun `PAGE_EXECUTE_WRITECOPY`. Staging memang RWX, tetapi `Protect`
     host-side membalik tiap section ke proteksi loader sebelum return.
-- Seluruh suite `ctest` kini 6/6 lulus di host x64 maupun x86.
+- Seluruh suite `ctest` kini 7/7 lulus di host x64 maupun x86.
 - Kriteria penerimaan v1 (§7): 1–3 terverifikasi di M3/M4; 4, 5, 8 di M6
   ini; 6 di `vein_pe_test`; 7 di `vein_codegen_test`; 9 via `Error.stage` +
-  `MapStage` (M5). Sisa pekerjaan lanjutan yang terdokumentasi: TLS
-  loader-owned (`LdrpHandleTlsData`, lihat catatan M4) dan flag cloaking
+  `MapStage` (M5). Sisa pekerjaan lanjutan yang terdokumentasi: flag cloaking
   di `Options.flags` (saat ini ditolak bila non-zero).
 
 ## 14. Catatan Implementasi (M3, 2026-12-18)

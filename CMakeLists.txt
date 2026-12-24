@@ -65,9 +65,9 @@ target_include_directories(
 
 target_link_libraries(vein PUBLIC asmjit::asmjit)
 
-# PDB-based ntdll symbol resolution (loader-owned TLS). A static archive does
-# not absorb its dependencies, so this must be PUBLIC: every consumer of
-# vein.lib links pdbview too (and gets its include dirs from the interface).
+# PE parsing (vein::Image) always comes from the vendored peview. PDB-based
+# ntdll symbol resolution (loader-owned TLS) is optional on top of it.
+target_link_libraries(vein PUBLIC peview::peview)
 if(VEIN_ENABLE_PEPDB)
   target_link_libraries(vein PUBLIC pdbview::pdbview)
   target_compile_definitions(vein PUBLIC VEIN_ENABLE_PEPDB=1)

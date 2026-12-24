@@ -6,8 +6,8 @@
 # uses pdbview to resolve internal ntdll symbols such as LdrpHandleTlsData and
 # LdrpTlsList from the target's own PDB instead of a hard-coded RVA table.
 
-if(VEIN_ENABLE_PEPDB)
-  set(PEPDB_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-  set(PEPDB_BUILD_FUZZERS OFF CACHE BOOL "" FORCE)
-  add_subdirectory(pepdb EXCLUDE_FROM_ALL)
-endif()
+# peview (PE parsing) is a core dependency of vein::Image, so pepdb is always
+# configured; pdbview is only linked when VEIN_ENABLE_PEPDB is ON.
+set(PEPDB_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(PEPDB_BUILD_FUZZERS OFF CACHE BOOL "" FORCE)
+add_subdirectory(pepdb EXCLUDE_FROM_ALL)

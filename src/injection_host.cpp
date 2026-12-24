@@ -35,7 +35,6 @@
 #include <string>
 #include <vector>
 
-#include "pe/pe.hpp"
 #include "vein/codegen/loader_types.hpp"
 #include "vein/codegen/mm_module/release_tls_module.hpp"
 #include "vein/codegen/mm_module/unload_module.hpp"

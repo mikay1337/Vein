@@ -10,6 +10,9 @@ namespace vein
 namespace
 {
 
+// IMAGE_FILE_DLL: peview does not expose the file-characteristic constants.
+constexpr std::uint16_t k_image_file_dll = 0x2000;
+
 auto to_vein_arch(Pe::Arch arch) -> Arch
 {
   switch (arch)
@@ -94,7 +97,7 @@ auto Image::init() -> Result<void>
       entry_point_rva_ = opt->AddressOfEntryPoint;
       file_alignment_ = opt->FileAlignment;
       section_alignment_ = opt->SectionAlignment;
-      is_dll_ = (nt->FileHeader.Characteristics & Pe::K_IMAGE_FILE_DLL) != 0;
+      is_dll_ = (nt->FileHeader.Characteristics & k_image_file_dll) != 0;
       for (std::uint32_t i = 0; i < Pe::K_IMAGE_NUMBEROF_DIRECTORY_ENTRIES; ++i)
         directories_[i] = DirectoryInfo{opt->DataDirectory[i].VirtualAddress, opt->DataDirectory[i].Size};
       for (const auto& sec : view.sections())
@@ -123,7 +126,7 @@ auto Image::init() -> Result<void>
       entry_point_rva_ = opt->AddressOfEntryPoint;
       file_alignment_ = opt->FileAlignment;
       section_alignment_ = opt->SectionAlignment;
-      is_dll_ = (nt->FileHeader.Characteristics & Pe::K_IMAGE_FILE_DLL) != 0;
+      is_dll_ = (nt->FileHeader.Characteristics & k_image_file_dll) != 0;
       for (std::uint32_t i = 0; i < Pe::K_IMAGE_NUMBEROF_DIRECTORY_ENTRIES; ++i)
         directories_[i] = DirectoryInfo{opt->DataDirectory[i].VirtualAddress, opt->DataDirectory[i].Size};
       for (const auto& sec : view.sections())
