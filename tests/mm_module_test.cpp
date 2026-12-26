@@ -611,6 +611,42 @@ int main()
         check(unload_fn(&state.req) == 1, "second unload run is a no-op success");
       }
     }
+
+    // ---- Unload keeps failing FreeLibrary entries (audit follow-up #3) ---
+    // A failed FreeLibrary must not drop the HMODULE from the bookkeeping block:
+    // the count is decremented only after the call succeeds, so a retry with a
+    // valid handle still sees and unloads the module.
+    {
+      std::println("Unload failure keeps bookkeeping");
+      auto code = build_stages<Traits, vein::codegen::MmUnloadModule<Traits>>();
+      auto unload_fn = reinterpret_cast<StageFn>(code.addr_of("ManualMap::Unload"));
+      check(code.mem != nullptr && unload_fn != nullptr, "unload stage available");
+      if (code.mem != nullptr && unload_fn != nullptr)
+      {
+        vein::codegen::ManualMapUnloadState unload{};
+        unload.import_count = 1;
+        // An invalid HMODULE makes FreeLibrary fail without touching the loader.
+        unload.imports[0] = 0xDEADull;
+        StageRequest<Traits> state{};
+        state.req.import_rollback_slot = static_cast<typename Traits::Ptr>(reinterpret_cast<std::uintptr_t>(&unload));
+
+        const auto failed = unload_fn(&state.req);
+        check(failed == 0, "unload fails for an invalid HMODULE");
+        check(unload.status != 0, "unload publishes a failure NTSTATUS");
+        check(unload.import_count == 1, "failed FreeLibrary keeps the entry for a retry");
+        check(unload.imports[0] == 0xDEADull, "failed FreeLibrary leaves the recorded handle intact");
+
+        const HMODULE retry_module = ::LoadLibraryW(L"version.dll");
+        check(retry_module != nullptr, "version.dll loads for the retry");
+        if (retry_module != nullptr)
+        {
+          unload.imports[0] = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(retry_module));
+          const auto retried = unload_fn(&state.req);
+          check(retried == 1, "retry with a valid HMODULE succeeds");
+          check(unload.import_count == 0, "successful FreeLibrary consumes the entry");
+        }
+      }
+    }
   }
 
   // ---- TLS (standalone, manual fallback path) ---------------------------

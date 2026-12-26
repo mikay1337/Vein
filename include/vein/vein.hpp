@@ -18,29 +18,29 @@ namespace vein
 enum class LoadLibraryFlag : std::uint32_t
 {
   None = 0,
-  DontResolveDllReferences = 0x00000001,            // DONT_RESOLVE_DLL_REFERENCES
-  AsDataFile = 0x00000002,                          // LOAD_LIBRARY_AS_DATAFILE
-  AsImageResource = 0x00000020,                     // LOAD_LIBRARY_AS_IMAGE_RESOURCE
-  AsDataFileExclusive = 0x00000040,                 // LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE
-  RequireSignedTarget = 0x00000080,                 // LOAD_LIBRARY_REQUIRE_SIGNED_TARGET
-  SearchDllLoadDir = 0x00000100,                    // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
-  SearchApplicationDir = 0x00000200,                // LOAD_LIBRARY_SEARCH_APPLICATION_DIR
-  SearchUserDirs = 0x00000400,                      // LOAD_LIBRARY_SEARCH_USER_DIRS
-  SearchSystem32 = 0x00000800,                      // LOAD_LIBRARY_SEARCH_SYSTEM32
-  SearchDefaultDirs = 0x00001000,                   // LOAD_LIBRARY_SEARCH_DEFAULT_DIRS
-  SafeCurrentDirs = 0x00002000,                     // LOAD_LIBRARY_SAFE_CURRENT_DIRS
-  SearchSystem32NoForwarder = 0x00004000,           // LOAD_LIBRARY_SEARCH_SYSTEM32_NO_FORWARDER
-  OsIntegrityContinuity = 0x00008000,               // LOAD_LIBRARY_OS_INTEGRITY_CONTINUITY
+  DontResolveDllReferences = 0x00000001,   // DONT_RESOLVE_DLL_REFERENCES
+  AsDataFile = 0x00000002,                 // LOAD_LIBRARY_AS_DATAFILE
+  AsImageResource = 0x00000020,            // LOAD_LIBRARY_AS_IMAGE_RESOURCE
+  AsDataFileExclusive = 0x00000040,        // LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE
+  RequireSignedTarget = 0x00000080,        // LOAD_LIBRARY_REQUIRE_SIGNED_TARGET
+  SearchDllLoadDir = 0x00000100,           // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
+  SearchApplicationDir = 0x00000200,       // LOAD_LIBRARY_SEARCH_APPLICATION_DIR
+  SearchUserDirs = 0x00000400,             // LOAD_LIBRARY_SEARCH_USER_DIRS
+  SearchSystem32 = 0x00000800,             // LOAD_LIBRARY_SEARCH_SYSTEM32
+  SearchDefaultDirs = 0x00001000,          // LOAD_LIBRARY_SEARCH_DEFAULT_DIRS
+  SafeCurrentDirs = 0x00002000,            // LOAD_LIBRARY_SAFE_CURRENT_DIRS
+  SearchSystem32NoForwarder = 0x00004000,  // LOAD_LIBRARY_SEARCH_SYSTEM32_NO_FORWARDER
+  OsIntegrityContinuity = 0x00008000,      // LOAD_LIBRARY_OS_INTEGRITY_CONTINUITY
 };
 
 enum class InjectionType : std::uint8_t
 {
-  LoadLibraryX = 0,       // kernel32 LoadLibraryW via in-target resolver (v1)
-  ManualMap = 1,          // full manual mapping pipeline (v1)
-  LoadLibraryExW = 2,     // kernel32 LoadLibraryExW with Options::load_flags (M7)
-  LdrLoadDll = 3,         // ntdll LdrLoadDll via in-target resolver (M7)
-  LdrpLoadDll = 4,        // internal ntdll loader API (M7: gated, Unsupported until resolvable)
-  LdrpLoadDllInternal = 5 // innermost internal ntdll loader API (M7: gated, Unsupported until resolvable)
+  LoadLibraryX = 0,        // kernel32 LoadLibraryW via in-target resolver (v1)
+  ManualMap = 1,           // full manual mapping pipeline (v1)
+  LoadLibraryExW = 2,      // kernel32 LoadLibraryExW with Options::load_flags (M7)
+  LdrLoadDll = 3,          // ntdll LdrLoadDll via in-target resolver (M7)
+  LdrpLoadDll = 4,         // internal ntdll loader API (M7: gated, Unsupported until resolvable)
+  LdrpLoadDllInternal = 5  // innermost internal ntdll loader API (M7: gated, Unsupported until resolvable)
 };
 
 enum class ExecutionType : std::uint8_t
@@ -146,13 +146,25 @@ struct InjectionResult
   // MapStage::Cleanup) that owns the image, so the caller can keep using it or
   // release_image() it - `code` is ErrorCode::Ok when cleanup succeeded.
   Error cleanup_error{};
+  // Appended for M9 audit follow-up: release_image progress flags. Each step
+  // that completes is recorded here so a retry after a partial failure resumes
+  // at the failed step instead of re-running steps whose remote allocations
+  // may already be freed. `released` is set once the image itself is gone;
+  // calling release_image again on such a result is a no-op success.
+  bool import_block_freed{false};
+  bool loader_tls_unlinked{false};
+  bool loader_aux_freed{false};
+  bool released{false};
 };
 
 // Releases the ManualMap image described by `result` (NtUnmapViewOfSection
 // for SectionView, NtFreeVirtualMemory for PrivateAllocation at
-// remote_alloc_base). Only call for a successful ManualMap result that has
-// not already been released; LoadLibraryX/loader results own no live image.
-Result<void> release_image(Process& process, const InjectionResult& result);
+// remote_alloc_base). Only call for a successful ManualMap result; LoadLibraryX
+// and loader results own no live image. `result` is updated in place with the
+// steps that completed, so calling release_image again (after a failure or
+// after success) is safe: completed steps are skipped and the final unmap is
+// not repeated.
+Result<void> release_image(Process& process, InjectionResult& result);
 
 namespace detail
 {
@@ -203,10 +215,10 @@ struct InjectionParam
 
   // --- option fields (mirrors InjectionOptions) ---------------------------
   std::chrono::milliseconds timeout{5000};
-  std::uintptr_t user_data{0};       // DllMain lpReserved (ManualMap)
-  OptionsType options{0};            // 0 == kDefaultManualMapOptions
-  std::uint32_t load_flags{0};       // LoadLibraryExW dwFlags
-  std::uint32_t image_shift{0};      // ManualMap base shift
+  std::uintptr_t user_data{0};   // DllMain lpReserved (ManualMap)
+  OptionsType options{0};        // 0 == kDefaultManualMapOptions
+  std::uint32_t load_flags{0};   // LoadLibraryExW dwFlags
+  std::uint32_t image_shift{0};  // ManualMap base shift
   LogFn log{};
   void* log_context{nullptr};
 
@@ -249,16 +261,10 @@ struct InjectionParam
 Result<InjectionResult> inject(const InjectionParam& param);
 
 // Positional API (kept; `Options` is `InjectionOptions`).
-Result<InjectionResult> inject(std::uint32_t pid,
-                               const Image& image,
-                               InjectionType method,
-                               ExecutionType executor,
+Result<InjectionResult> inject(std::uint32_t pid, const Image& image, InjectionType method, ExecutionType executor,
                                const Options& options = {});
 
-Result<InjectionResult> inject(Process& process,
-                               const Image& image,
-                               InjectionType method,
-                               ExecutionType executor,
+Result<InjectionResult> inject(Process& process, const Image& image, InjectionType method, ExecutionType executor,
                                const Options& options = {});
 
 }  // namespace vein

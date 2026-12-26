@@ -501,6 +501,9 @@ void test_manual_map_same_arch(vein::Process& self)
       const bool still_mapped =
           ::VirtualQuery(reinterpret_cast<void*>(base), &resident, sizeof(resident)) != 0 && resident.State != MEM_FREE;
       check(still_mapped, "refused release leaves the registered image mapped");
+      // M9 audit follow-up (#1): a refused release must not advance the
+      // progress flags, so the original result can still be released.
+      check(!gate_less.released, "refused release leaves released flag clear");
     }
 
     // release_image must roll the node back in the target, then unmap.
@@ -514,6 +517,13 @@ void test_manual_map_same_arch(vein::Process& self)
     const bool released =
         ::VirtualQuery(reinterpret_cast<void*>(base), &still, sizeof(still)) == 0 || still.State == MEM_FREE;
     check(released, "loader-owned image unmapped after rollback");
+    // M9 audit follow-up (#1): a second release on the same result is a no-op
+    // success and never touches the already-freed aux block or image.
+    check(res.value().released && res.value().loader_tls_unlinked, "release progress flags recorded");
+    const auto rel_again = vein::release_image(self, res.value());
+    check(rel_again.success(), "second release_image on a released result is a no-op success");
+    if (tls_baseline >= 0)
+      check(tls_node_count(tls_head) == tls_baseline, "C3: second release leaves LdrpTlsList at baseline");
   }
   else
   {
@@ -524,6 +534,8 @@ void test_manual_map_same_arch(vein::Process& self)
     const bool released =
         ::VirtualQuery(reinterpret_cast<void*>(base), &after, sizeof(after)) == 0 || after.State == MEM_FREE;
     check(released, "released section view is no longer mapped");
+    check(res.value().released, "release marks the result released");
+    check(vein::release_image(self, res.value()).success(), "second release_image is a no-op success");
   }
 }
 
@@ -1103,6 +1115,114 @@ void test_cleanup_failure_keeps_ownership()
   check(clean.cleanup_error.code == vein::ErrorCode::Ok, "successful cleanup attaches no error");
 }
 
+// M9 audit follow-up (#1): release_image records completed steps, so a retry
+// after a partial failure resumes at the failed step instead of touching remote
+// allocations that were already freed. The TLS step is forced to fail with a
+// bad prologue gate on a result whose TLS stage never ran (NoExcuteTls), so the
+// import block is freed first and then the retry fails again at TLS without
+// re-reading the freed block.
+void test_release_retry_after_partial_failure(vein::Process& self)
+{
+  std::println("[manualmap] release retry resumes after a partial failure");
+  auto img = vein::Image::load_file(exe_dir() / "vein_fixture_native.dll");
+  check(img.success(), "retry fixture image loads");
+  if (!img)
+    return;
+  vein::Options options{};
+  options.options = vein::set_option(vein::kDefaultManualMapOptions, vein::ManualMapOptions::NoExcuteTls);
+  auto res =
+      vein::inject(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx, options);
+  check(res.success(), "retry fixture ManualMap succeeds");
+  if (!res)
+    return;
+  auto result = res.value();
+  check(!result.loader_tls_owned, "NoExcuteTls leaves loader-owned TLS unused");
+  if (result.loader_tls_owned)
+  {
+    (void)vein::release_image(self, result);
+    return;
+  }
+  const std::uintptr_t base = static_cast<std::uintptr_t>(result.image_base_or_module);
+  const auto ntdll = reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(L"ntdll.dll"));
+  check(ntdll != 0, "ntdll base available for the fake gate");
+  result.loader_tls_owned = true;
+  result.loader_tls_entry = 0x1000;
+  result.loader_release_tls = ntdll;
+  result.loader_release_prologue = 0;  // mismatches the in-memory prologue
+  result.loader_ntdll_base = ntdll;
+  result.loader_ntdll_size = 0x1000000;
+  result.loader_aux_separate = false;
+
+  const auto first = vein::release_image(self, result);
+  check(!first.success(), "release fails at the TLS rollback step");
+  check(result.import_block_freed, "import-block step is recorded before the TLS failure");
+  check(!result.loader_tls_unlinked && !result.released, "failed release leaves later steps pending");
+  MEMORY_BASIC_INFORMATION still{};
+  const bool mapped =
+      ::VirtualQuery(reinterpret_cast<void*>(base), &still, sizeof(still)) != 0 && still.State != MEM_FREE;
+  check(mapped, "image stays mapped after a failed release");
+
+  const auto second = vein::release_image(self, result);
+  check(!second.success(), "retry still fails at the TLS rollback step");
+  check(!result.loader_tls_unlinked && !result.released, "retry does not advance past the failed step");
+
+  // Drop the fake TLS gate and finish the release: the image must unmap.
+  result.loader_tls_owned = false;
+  const auto finished = vein::release_image(self, result);
+  check(finished.success(), "release completes once the failed step is skipped");
+  check(result.released, "final release marks the result released");
+  const bool unmapped =
+      ::VirtualQuery(reinterpret_cast<void*>(base), &still, sizeof(still)) == 0 || still.State == MEM_FREE;
+  check(unmapped, "image is unmapped by the completed release");
+}
+
+// M9 audit follow-up (#2): the result slot and unload block are owned by a
+// scope guard for the whole injection attempt, so an error return after the
+// unload block is allocated must not leak it. Exercised directly on the guard
+// with a real target allocation (a forced mid-injection failure is not
+// reproducible through the public API).
+void test_scoped_allocation_frees_on_error()
+{
+  std::println("[manualmap] error-path allocation guard frees the block");
+  auto self = vein::Process::open(::GetCurrentProcessId());
+  check(self.success(), "self process opens for guard test");
+  if (!self)
+    return;
+  vein::RemoteMemory mem(self.value());
+  auto alloc = mem.allocate(0, 0x100, PAGE_READWRITE);
+  check(alloc.success(), "guard test block allocates");
+  if (!alloc)
+    return;
+  const std::uintptr_t block = alloc.value();
+  {
+    vein::detail::ScopedRemoteAllocation guard(mem);
+    guard.adopt(block);
+  }
+  MEMORY_BASIC_INFORMATION after{};
+  const bool freed =
+      ::VirtualQuery(reinterpret_cast<void*>(block), &after, sizeof(after)) == 0 || after.State == MEM_FREE;
+  check(freed, "scope guard frees an owned block on exit");
+
+  // release() transfers ownership: the guard must not free it.
+  auto alloc2 = mem.allocate(0, 0x100, PAGE_READWRITE);
+  check(alloc2.success(), "second guard test block allocates");
+  if (alloc2)
+  {
+    std::uintptr_t transferred = 0;
+    {
+      vein::detail::ScopedRemoteAllocation guard(mem);
+      guard.adopt(alloc2.value());
+      transferred = guard.release();
+    }
+    check(transferred == alloc2.value(), "release() returns the owned address");
+    MEMORY_BASIC_INFORMATION still{};
+    const bool resident =
+        ::VirtualQuery(reinterpret_cast<void*>(transferred), &still, sizeof(still)) != 0 && still.State != MEM_FREE;
+    check(resident, "released block stays allocated");
+    (void)mem.free(transferred);
+  }
+}
+
 void test_manual_map_dllmain_false(vein::Process& self)
 {
   std::println("[manualmap] DllMain FALSE fails at DllMain stage");
@@ -1679,6 +1799,10 @@ int main(int argc, char** argv)
     test_manual_map_dllmain_false(self.value());
   if (only == "cleanup" || only.empty())
     test_cleanup_failure_keeps_ownership();
+  if (only == "guard" || only.empty())
+    test_scoped_allocation_frees_on_error();
+  if (only == "retry" || only.empty())
+    test_release_retry_after_partial_failure(self.value());
   if (only == "mmhijack" || only.empty())
   {
     test_manual_map_thread_hijack(self.value(), false);
