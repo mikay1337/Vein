@@ -51,8 +51,8 @@ auto make_layout() -> Layout
     // BasePriority(72) UniqueProcessId(80) InheritedFromUniqueProcessId(88)
     // ... Threads at 256 (8-byte aligned).
     layout.number_of_threads = 4;
-    layout.image_name_length = 56;   // UNICODE_STRING.Length
-    layout.image_name_buffer = 64;   // UNICODE_STRING.Buffer
+    layout.image_name_length = 56;  // UNICODE_STRING.Length
+    layout.image_name_buffer = 64;  // UNICODE_STRING.Buffer
     layout.unique_process_id = 80;
     layout.inherited_from_pid = 88;
     layout.header_size = 256;  // offsetof(..., Threads)
@@ -145,8 +145,7 @@ auto parse(std::span<const std::uint8_t> buf) -> Result<std::vector<ProcessSnaps
     if (offset > buf.size() || buf.size() - offset < layout.header_size)
     {
       if (entries.empty())
-        return Result<std::vector<ProcessSnapshotInfo>>::err(ErrorCode::RemoteError,
-                                                            "snapshot buffer truncated");
+        return Result<std::vector<ProcessSnapshotInfo>>::err(ErrorCode::RemoteError, "snapshot buffer truncated");
       break;
     }
 
@@ -155,10 +154,9 @@ auto parse(std::span<const std::uint8_t> buf) -> Result<std::vector<ProcessSnaps
     const auto thread_count = read_u32(entry, layout.number_of_threads).value_or(0);
 
     ProcessSnapshotInfo info{};
-    info.pid = static_cast<std::uint32_t>(
-        read_ptr<std::uintptr_t>(entry, layout.unique_process_id).value_or(0));
-    info.parent_pid = static_cast<std::uint32_t>(
-        read_ptr<std::uintptr_t>(entry, layout.inherited_from_pid).value_or(0));
+    info.pid = static_cast<std::uint32_t>(read_ptr<std::uintptr_t>(entry, layout.unique_process_id).value_or(0));
+    info.parent_pid =
+        static_cast<std::uint32_t>(read_ptr<std::uintptr_t>(entry, layout.inherited_from_pid).value_or(0));
 
     // Image name: UNICODE_STRING (Length in bytes, Buffer wchar_t*).
     if (const auto len = read_u16(entry, layout.image_name_length); len && *len > 0)
@@ -187,8 +185,8 @@ auto parse(std::span<const std::uint8_t> buf) -> Result<std::vector<ProcessSnaps
     {
       const std::size_t tbase = layout.header_size + i * layout.thread_size;
       ThreadSnapshotInfo thread{};
-      thread.tid = static_cast<std::uint32_t>(
-          read_ptr<std::uintptr_t>(entry, tbase + layout.thread_client_id_tid).value_or(0));
+      thread.tid =
+          static_cast<std::uint32_t>(read_ptr<std::uintptr_t>(entry, tbase + layout.thread_client_id_tid).value_or(0));
       thread.start_address = read_ptr<std::uintptr_t>(entry, tbase + layout.thread_start_address).value_or(0);
       thread.base_priority =
           static_cast<std::int32_t>(read_u32(entry, tbase + layout.thread_base_priority).value_or(0));
@@ -204,7 +202,7 @@ auto parse(std::span<const std::uint8_t> buf) -> Result<std::vector<ProcessSnaps
       break;
     if (next > buf.size() - offset)
       return Result<std::vector<ProcessSnapshotInfo>>::err(ErrorCode::RemoteError,
-                                                          "snapshot NextEntryOffset out of range");
+                                                           "snapshot NextEntryOffset out of range");
     offset += next;
   }
 
@@ -231,8 +229,7 @@ auto ProcessesSnapshot::capture() -> Result<ProcessesSnapshot>
 {
   const auto& ntdll = nt::get_ntdll();
   if (!ntdll.valid() || ntdll.query_system_information == nullptr)
-    return Result<ProcessesSnapshot>::err(ErrorCode::InternalError,
-                                          "NtQuerySystemInformation unavailable");
+    return Result<ProcessesSnapshot>::err(ErrorCode::InternalError, "NtQuerySystemInformation unavailable");
 
   std::vector<std::uint8_t> buffer(64 * 1024, 0);
   ULONG returned = 0;

@@ -91,16 +91,14 @@ constexpr auto has_option(OptionsType opt, auto option) -> bool
 //   auto bits = vein::unset_option(vein::kDefaultManualMapOptions,
 //                                  vein::ManualMapOptions::CleanDataDir);
 inline constexpr OptionsType kDefaultManualMapOptions =
-    make_options(ManualMapOptions::ShiftModuleBase, ManualMapOptions::RunUnderLdrLock,
-                 ManualMapOptions::CleanDataDir);
+    make_options(ManualMapOptions::ShiftModuleBase, ManualMapOptions::RunUnderLdrLock, ManualMapOptions::CleanDataDir);
 
 // Bits that toggle a ManualMap pipeline stage/branch and are wired in M10.
 inline constexpr OptionsType kManualMapOptionsMask =
-    make_options(ManualMapOptions::MapFromMemory, ManualMapOptions::ShiftModuleBase,
-                 ManualMapOptions::NoResolveImport, ManualMapOptions::NoResolveDelayImport,
-                 ManualMapOptions::NoExcuteTls, ManualMapOptions::NoEnableExceptions,
-                 ManualMapOptions::NoSetPageProtections, ManualMapOptions::NoRunDllMain,
-                 ManualMapOptions::RunUnderLdrLock, ManualMapOptions::CleanDataDir);
+    make_options(ManualMapOptions::MapFromMemory, ManualMapOptions::ShiftModuleBase, ManualMapOptions::NoResolveImport,
+                 ManualMapOptions::NoResolveDelayImport, ManualMapOptions::NoExcuteTls,
+                 ManualMapOptions::NoEnableExceptions, ManualMapOptions::NoSetPageProtections,
+                 ManualMapOptions::NoRunDllMain, ManualMapOptions::RunUnderLdrLock, ManualMapOptions::CleanDataDir);
 static_assert(static_cast<OptionsType>(ManualMapOptions::RunUnderLdrLock) == 20,
               "RunUnderLdrLock bit index matches shellcode kOptRunUnderLdrLock");
 
@@ -108,8 +106,8 @@ static_assert(static_cast<OptionsType>(ManualMapOptions::RunUnderLdrLock) == 20,
 // rejected with ErrorCode::Unsupported instead of being silently ignored.
 inline constexpr OptionsType kUnsupportedOptionsMask =
     (make_options(CloakOptions::EraseHeader, CloakOptions::FakeHeader, CloakOptions::UnlinkFromPeb,
-                  CloakOptions::ThreadCreatedCloaked, CloakOptions::ScrambleDllName,
-                  CloakOptions::LoadDllCopy, CloakOptions::HijackHandle) |
+                  CloakOptions::ThreadCreatedCloaked, CloakOptions::ScrambleDllName, CloakOptions::LoadDllCopy,
+                  CloakOptions::HijackHandle) |
      make_options(ThreadCreationOptions::FakeStartAddress, ThreadCreationOptions::HideFromDebugger,
                   ThreadCreationOptions::SkipThreadAttach, ThreadCreationOptions::FakeTebClientId) |
      make_options(ManualMapOptions::LinkModule));
@@ -225,7 +223,10 @@ struct LogSink
   LogFn fn{};
   void* context{nullptr};
 
-  [[nodiscard]] explicit operator bool() const noexcept { return static_cast<bool>(fn); }
+  [[nodiscard]] explicit operator bool() const noexcept
+  {
+    return static_cast<bool>(fn);
+  }
 };
 
 inline auto thread_log_sink() noexcept -> LogSink&
@@ -265,8 +266,7 @@ inline auto log_active() noexcept -> bool
 class ScopedLogSink
 {
  public:
-  ScopedLogSink(LogFn fn, void* context = nullptr)
-      : previous_(thread_log_sink()), armed_(static_cast<bool>(fn))
+  ScopedLogSink(LogFn fn, void* context = nullptr) : previous_(thread_log_sink()), armed_(static_cast<bool>(fn))
   {
     // An empty callback does NOT mask an outer/global sink: it just leaves
     // the previous sink in place.
@@ -326,21 +326,27 @@ inline void log_message(const InjectionOptions& p, LogLevel level, std::string_v
 // from in-target code.
 // ---------------------------------------------------------------------------
 #if VEIN_ENABLE_LOG
-#define VEIN_LOG(...)                                                          \
-  do                                                                           \
-  {                                                                            \
-    if (::vein::log_active())                                                  \
-      ::vein::emit_log(::vein::LogLevel::Info, std::format(__VA_ARGS__));      \
+#define VEIN_LOG(...)                                                     \
+  do                                                                      \
+  {                                                                       \
+    if (::vein::log_active())                                             \
+      ::vein::emit_log(::vein::LogLevel::Info, std::format(__VA_ARGS__)); \
   } while (0)
-#define VEIN_LOG_AT(level, ...)                                                \
-  do                                                                           \
-  {                                                                            \
-    if (::vein::log_active())                                                  \
-      ::vein::emit_log((level), std::format(__VA_ARGS__));                     \
+#define VEIN_LOG_AT(level, ...)                            \
+  do                                                       \
+  {                                                        \
+    if (::vein::log_active())                              \
+      ::vein::emit_log((level), std::format(__VA_ARGS__)); \
   } while (0)
 #else
-#define VEIN_LOG(...) do {} while (0)
-#define VEIN_LOG_AT(level, ...) do {} while (0)
+#define VEIN_LOG(...) \
+  do                  \
+  {                   \
+  } while (0)
+#define VEIN_LOG_AT(level, ...) \
+  do                            \
+  {                             \
+  } while (0)
 #endif
 
 #define VEIN_LOG_TRACE(...) VEIN_LOG_AT(::vein::LogLevel::Trace, __VA_ARGS__)

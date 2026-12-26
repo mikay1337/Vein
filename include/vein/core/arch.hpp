@@ -2,7 +2,8 @@
 
 #include <cstdint>
 
-namespace vein {
+namespace vein
+{
 
 enum class Arch : std::uint8_t
 {

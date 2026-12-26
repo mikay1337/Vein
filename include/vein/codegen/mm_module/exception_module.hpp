@@ -38,8 +38,8 @@ struct MmExceptionModule
     {
       const auto ntdll_wide = to_wide("ntdll.dll");
       auto l_ntdll_wide = cc.embed_data(ntdll_wide.data(), ntdll_wide.size() * sizeof(wchar_t));
-      auto l_rtl_name = cc.embed_data(mm::cstr_bytes("RtlAddFunctionTable").data(),
-                                      mm::cstr_bytes("RtlAddFunctionTable").size());
+      auto l_rtl_name =
+          cc.embed_data(mm::cstr_bytes("RtlAddFunctionTable").data(), mm::cstr_bytes("RtlAddFunctionTable").size());
 
       frame.set_stage(k_stage_exception);
       auto exc_done = a.new_label();

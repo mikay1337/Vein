@@ -39,9 +39,18 @@ class ProcessesSnapshot
 
   static auto capture() -> Result<ProcessesSnapshot>;
 
-  [[nodiscard]] auto entries() const noexcept -> const std::vector<ProcessSnapshotInfo>& { return entries_; }
-  [[nodiscard]] auto size() const noexcept -> std::size_t { return entries_.size(); }
-  [[nodiscard]] auto empty() const noexcept -> bool { return entries_.empty(); }
+  [[nodiscard]] auto entries() const noexcept -> const std::vector<ProcessSnapshotInfo>&
+  {
+    return entries_;
+  }
+  [[nodiscard]] auto size() const noexcept -> std::size_t
+  {
+    return entries_.size();
+  }
+  [[nodiscard]] auto empty() const noexcept -> bool
+  {
+    return entries_.empty();
+  }
 
   [[nodiscard]] auto find_process(std::uint32_t pid) const noexcept -> const ProcessSnapshotInfo*;
   // Case-insensitive exact match on image name (e.g. L"notepad.exe").

@@ -18,12 +18,29 @@ class Process
 
   static auto open(std::uint32_t pid, std::uint32_t access = 0) -> Result<Process>;
 
-  [[nodiscard]] auto handle() const noexcept -> HANDLE { return handle_.get(); }
-  [[nodiscard]] auto pid() const noexcept -> std::uint32_t { return pid_; }
-  [[nodiscard]] auto arch() const noexcept -> Arch { return arch_; }
-  [[nodiscard]] auto valid() const noexcept -> bool { return handle_ != nullptr; }
+  [[nodiscard]] auto handle() const noexcept -> HANDLE
+  {
+    return handle_.get();
+  }
+  [[nodiscard]] auto pid() const noexcept -> std::uint32_t
+  {
+    return pid_;
+  }
+  [[nodiscard]] auto arch() const noexcept -> Arch
+  {
+    return arch_;
+  }
+  [[nodiscard]] auto valid() const noexcept -> bool
+  {
+    return handle_ != nullptr;
+  }
 
-  auto detach() noexcept -> UniqueHandle { auto h = std::move(handle_); pid_ = 0; return h; }
+  auto detach() noexcept -> UniqueHandle
+  {
+    auto h = std::move(handle_);
+    pid_ = 0;
+    return h;
+  }
 
  private:
   UniqueHandle handle_{};

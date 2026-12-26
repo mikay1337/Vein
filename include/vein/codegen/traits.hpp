@@ -46,27 +46,27 @@ struct TraitsX86
   static constexpr std::uint32_t ldr_in_memory_order_offset = 0x14;
   static constexpr std::uint32_t ldr_entry_flink_offset = 0x00;
   static constexpr std::uint32_t ldr_entry_back_link_offset = 0x04;
-  static constexpr std::uint32_t ldr_entry_base_dll_name_offset = 0x24;  // link-relative Length
+  static constexpr std::uint32_t ldr_entry_base_dll_name_offset = 0x24;         // link-relative Length
   static constexpr std::uint32_t ldr_entry_base_dll_name_buffer_offset = 0x28;  // link-relative Buffer
-  static constexpr std::uint32_t ldr_entry_dll_base_offset = 0x10;  // link-relative
+  static constexpr std::uint32_t ldr_entry_dll_base_offset = 0x10;              // link-relative
 
   // Fabricated loader entry (M9.6): full LDR_DATA_TABLE_ENTRY32 layout,
   // entry-relative. A PEB->Ldr list head points at the link field INSIDE the
   // entry, hence the separate entry-relative link offsets below.
-  static constexpr std::uint32_t ldr_in_load_order_offset = 0x0C;   // PEB_LDR_DATA
-  static constexpr std::uint32_t ldr_in_init_order_offset = 0x1C;   // PEB_LDR_DATA
-  static constexpr std::uint32_t ldr_entry_in_load_order_link = 0x00;  // entry-relative
+  static constexpr std::uint32_t ldr_in_load_order_offset = 0x0C;        // PEB_LDR_DATA
+  static constexpr std::uint32_t ldr_in_init_order_offset = 0x1C;        // PEB_LDR_DATA
+  static constexpr std::uint32_t ldr_entry_in_load_order_link = 0x00;    // entry-relative
   static constexpr std::uint32_t ldr_entry_in_memory_order_link = 0x08;  // entry-relative
-  static constexpr std::uint32_t ldr_entry_in_init_order_link = 0x10;  // entry-relative
-  static constexpr std::uint32_t ldr_entry_dll_base = 0x18;       // entry-relative
-  static constexpr std::uint32_t ldr_entry_entry_point = 0x1C;    // entry-relative
-  static constexpr std::uint32_t ldr_entry_size_of_image = 0x20;  // entry-relative
-  static constexpr std::uint32_t ldr_entry_full_dll_name = 0x24;  // entry-relative UNICODE_STRING
-  static constexpr std::uint32_t ldr_entry_flags = 0x34;          // entry-relative
-  static constexpr std::uint32_t ldr_entry_obsolete_load_count = 0x38;  // entry-relative
-  static constexpr std::uint32_t ldr_entry_tls_index = 0x3A;      // entry-relative
-  static constexpr std::uint32_t ldr_entry_load_reason = 0x94;    // entry-relative
-  static constexpr std::uint32_t ldr_entry_size = 0xB8;           // sizeof(LDR_DATA_TABLE_ENTRY32)
+  static constexpr std::uint32_t ldr_entry_in_init_order_link = 0x10;    // entry-relative
+  static constexpr std::uint32_t ldr_entry_dll_base = 0x18;              // entry-relative
+  static constexpr std::uint32_t ldr_entry_entry_point = 0x1C;           // entry-relative
+  static constexpr std::uint32_t ldr_entry_size_of_image = 0x20;         // entry-relative
+  static constexpr std::uint32_t ldr_entry_full_dll_name = 0x24;         // entry-relative UNICODE_STRING
+  static constexpr std::uint32_t ldr_entry_flags = 0x34;                 // entry-relative
+  static constexpr std::uint32_t ldr_entry_obsolete_load_count = 0x38;   // entry-relative
+  static constexpr std::uint32_t ldr_entry_tls_index = 0x3A;             // entry-relative
+  static constexpr std::uint32_t ldr_entry_load_reason = 0x94;           // entry-relative
+  static constexpr std::uint32_t ldr_entry_size = 0xB8;                  // sizeof(LDR_DATA_TABLE_ENTRY32)
 
   // LDRP_TLS_ENTRY (node in LdrpTlsList): LIST_ENTRY TlsEntryLinks at +0,
   // IMAGE_TLS_DIRECTORY32 at +0x08, ModuleEntry at +0x20. Confirmed by the
@@ -78,15 +78,39 @@ struct TraitsX86
   // x86 register helpers. asmjit 1.25 has no gpz(); pointer-size registers
   // are the 32-bit forms. NEVER use r8-r15 or 64-bit forms in x86 code:
   // the assembler encodes them with a REX prefix, corrupting execution.
-  [[nodiscard]] static constexpr auto ax() noexcept -> asmjit::x86::Gp { return asmjit::x86::eax; }
-  [[nodiscard]] static constexpr auto cx() noexcept -> asmjit::x86::Gp { return asmjit::x86::ecx; }
-  [[nodiscard]] static constexpr auto dx() noexcept -> asmjit::x86::Gp { return asmjit::x86::edx; }
-  [[nodiscard]] static constexpr auto bx() noexcept -> asmjit::x86::Gp { return asmjit::x86::ebx; }
-  [[nodiscard]] static constexpr auto sp() noexcept -> asmjit::x86::Gp { return asmjit::x86::esp; }
-  [[nodiscard]] static constexpr auto si() noexcept -> asmjit::x86::Gp { return asmjit::x86::esi; }
-  [[nodiscard]] static constexpr auto di() noexcept -> asmjit::x86::Gp { return asmjit::x86::edi; }
+  [[nodiscard]] static constexpr auto ax() noexcept -> asmjit::x86::Gp
+  {
+    return asmjit::x86::eax;
+  }
+  [[nodiscard]] static constexpr auto cx() noexcept -> asmjit::x86::Gp
+  {
+    return asmjit::x86::ecx;
+  }
+  [[nodiscard]] static constexpr auto dx() noexcept -> asmjit::x86::Gp
+  {
+    return asmjit::x86::edx;
+  }
+  [[nodiscard]] static constexpr auto bx() noexcept -> asmjit::x86::Gp
+  {
+    return asmjit::x86::ebx;
+  }
+  [[nodiscard]] static constexpr auto sp() noexcept -> asmjit::x86::Gp
+  {
+    return asmjit::x86::esp;
+  }
+  [[nodiscard]] static constexpr auto si() noexcept -> asmjit::x86::Gp
+  {
+    return asmjit::x86::esi;
+  }
+  [[nodiscard]] static constexpr auto di() noexcept -> asmjit::x86::Gp
+  {
+    return asmjit::x86::edi;
+  }
   // 32-bit view of a pointer register (identity on x86; counts on x64).
-  [[nodiscard]] static constexpr auto lo32(asmjit::x86::Gp reg) noexcept -> asmjit::x86::Gp { return reg.r32(); }
+  [[nodiscard]] static constexpr auto lo32(asmjit::x86::Gp reg) noexcept -> asmjit::x86::Gp
+  {
+    return reg.r32();
+  }
 
   [[nodiscard]] static constexpr auto asmjit_arch() noexcept -> asmjit::Arch
   {
@@ -123,26 +147,26 @@ struct TraitsX64
   static constexpr std::uint32_t ldr_in_memory_order_offset = 0x20;
   static constexpr std::uint32_t ldr_entry_flink_offset = 0x00;
   static constexpr std::uint32_t ldr_entry_back_link_offset = 0x08;
-  static constexpr std::uint32_t ldr_entry_base_dll_name_offset = 0x48;  // link-relative Length
+  static constexpr std::uint32_t ldr_entry_base_dll_name_offset = 0x48;         // link-relative Length
   static constexpr std::uint32_t ldr_entry_base_dll_name_buffer_offset = 0x50;  // link-relative Buffer
-  static constexpr std::uint32_t ldr_entry_dll_base_offset = 0x20;  // link-relative
+  static constexpr std::uint32_t ldr_entry_dll_base_offset = 0x20;              // link-relative
 
   // Fabricated loader entry (M9.6): full LDR_DATA_TABLE_ENTRY64 layout,
   // entry-relative (verified against live entries on this Windows build).
-  static constexpr std::uint32_t ldr_in_load_order_offset = 0x10;   // PEB_LDR_DATA
-  static constexpr std::uint32_t ldr_in_init_order_offset = 0x30;   // PEB_LDR_DATA
-  static constexpr std::uint32_t ldr_entry_in_load_order_link = 0x00;  // entry-relative
+  static constexpr std::uint32_t ldr_in_load_order_offset = 0x10;        // PEB_LDR_DATA
+  static constexpr std::uint32_t ldr_in_init_order_offset = 0x30;        // PEB_LDR_DATA
+  static constexpr std::uint32_t ldr_entry_in_load_order_link = 0x00;    // entry-relative
   static constexpr std::uint32_t ldr_entry_in_memory_order_link = 0x10;  // entry-relative
-  static constexpr std::uint32_t ldr_entry_in_init_order_link = 0x20;  // entry-relative
-  static constexpr std::uint32_t ldr_entry_dll_base = 0x30;       // entry-relative
-  static constexpr std::uint32_t ldr_entry_entry_point = 0x38;    // entry-relative
-  static constexpr std::uint32_t ldr_entry_size_of_image = 0x40;  // entry-relative
-  static constexpr std::uint32_t ldr_entry_full_dll_name = 0x48;  // entry-relative UNICODE_STRING
-  static constexpr std::uint32_t ldr_entry_flags = 0x68;          // entry-relative
-  static constexpr std::uint32_t ldr_entry_obsolete_load_count = 0x6C;  // entry-relative
-  static constexpr std::uint32_t ldr_entry_tls_index = 0x6E;      // entry-relative
-  static constexpr std::uint32_t ldr_entry_load_reason = 0x10C;   // entry-relative
-  static constexpr std::uint32_t ldr_entry_size = 0x138;          // sizeof(LDR_DATA_TABLE_ENTRY64)
+  static constexpr std::uint32_t ldr_entry_in_init_order_link = 0x20;    // entry-relative
+  static constexpr std::uint32_t ldr_entry_dll_base = 0x30;              // entry-relative
+  static constexpr std::uint32_t ldr_entry_entry_point = 0x38;           // entry-relative
+  static constexpr std::uint32_t ldr_entry_size_of_image = 0x40;         // entry-relative
+  static constexpr std::uint32_t ldr_entry_full_dll_name = 0x48;         // entry-relative UNICODE_STRING
+  static constexpr std::uint32_t ldr_entry_flags = 0x68;                 // entry-relative
+  static constexpr std::uint32_t ldr_entry_obsolete_load_count = 0x6C;   // entry-relative
+  static constexpr std::uint32_t ldr_entry_tls_index = 0x6E;             // entry-relative
+  static constexpr std::uint32_t ldr_entry_load_reason = 0x10C;          // entry-relative
+  static constexpr std::uint32_t ldr_entry_size = 0x138;                 // sizeof(LDR_DATA_TABLE_ENTRY64)
 
   // LDRP_TLS_ENTRY (node in LdrpTlsList): LIST_ENTRY TlsEntryLinks at +0,
   // IMAGE_TLS_DIRECTORY64 at +0x08, ModuleEntry at +0x38. Confirmed by the
@@ -152,14 +176,38 @@ struct TraitsX64
   using Ptr = std::uint64_t;
 
   // x64 register helpers (see TraitsX86 for why these bypass gpz()).
-  [[nodiscard]] static constexpr auto ax() noexcept -> asmjit::x86::Gp { return asmjit::x86::rax; }
-  [[nodiscard]] static constexpr auto cx() noexcept -> asmjit::x86::Gp { return asmjit::x86::rcx; }
-  [[nodiscard]] static constexpr auto dx() noexcept -> asmjit::x86::Gp { return asmjit::x86::rdx; }
-  [[nodiscard]] static constexpr auto bx() noexcept -> asmjit::x86::Gp { return asmjit::x86::rbx; }
-  [[nodiscard]] static constexpr auto sp() noexcept -> asmjit::x86::Gp { return asmjit::x86::rsp; }
-  [[nodiscard]] static constexpr auto si() noexcept -> asmjit::x86::Gp { return asmjit::x86::rsi; }
-  [[nodiscard]] static constexpr auto di() noexcept -> asmjit::x86::Gp { return asmjit::x86::rdi; }
-  [[nodiscard]] static constexpr auto lo32(asmjit::x86::Gp reg) noexcept -> asmjit::x86::Gp { return reg.r32(); }
+  [[nodiscard]] static constexpr auto ax() noexcept -> asmjit::x86::Gp
+  {
+    return asmjit::x86::rax;
+  }
+  [[nodiscard]] static constexpr auto cx() noexcept -> asmjit::x86::Gp
+  {
+    return asmjit::x86::rcx;
+  }
+  [[nodiscard]] static constexpr auto dx() noexcept -> asmjit::x86::Gp
+  {
+    return asmjit::x86::rdx;
+  }
+  [[nodiscard]] static constexpr auto bx() noexcept -> asmjit::x86::Gp
+  {
+    return asmjit::x86::rbx;
+  }
+  [[nodiscard]] static constexpr auto sp() noexcept -> asmjit::x86::Gp
+  {
+    return asmjit::x86::rsp;
+  }
+  [[nodiscard]] static constexpr auto si() noexcept -> asmjit::x86::Gp
+  {
+    return asmjit::x86::rsi;
+  }
+  [[nodiscard]] static constexpr auto di() noexcept -> asmjit::x86::Gp
+  {
+    return asmjit::x86::rdi;
+  }
+  [[nodiscard]] static constexpr auto lo32(asmjit::x86::Gp reg) noexcept -> asmjit::x86::Gp
+  {
+    return reg.r32();
+  }
 
   [[nodiscard]] static constexpr auto asmjit_arch() noexcept -> asmjit::Arch
   {

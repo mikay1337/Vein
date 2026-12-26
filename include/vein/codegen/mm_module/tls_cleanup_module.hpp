@@ -42,10 +42,9 @@ struct MmTlsCleanupModule
 
     const auto kernel_wide = to_wide("kernel32.dll");
     auto l_kernel_wide = cc.embed_data(kernel_wide.data(), kernel_wide.size() * sizeof(wchar_t));
-    auto l_getheap_name = cc.embed_data(mm::cstr_bytes("GetProcessHeap").data(),
-                                        mm::cstr_bytes("GetProcessHeap").size());
-    auto l_heapfree_name = cc.embed_data(mm::cstr_bytes("HeapFree").data(),
-                                         mm::cstr_bytes("HeapFree").size());
+    auto l_getheap_name =
+        cc.embed_data(mm::cstr_bytes("GetProcessHeap").data(), mm::cstr_bytes("GetProcessHeap").size());
+    auto l_heapfree_name = cc.embed_data(mm::cstr_bytes("HeapFree").data(), mm::cstr_bytes("HeapFree").size());
 
     auto cleanup_done = a.new_label();
 

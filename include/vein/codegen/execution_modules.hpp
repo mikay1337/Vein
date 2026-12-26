@@ -63,8 +63,8 @@ struct BasicExecutionModule
     auto& a = cc.assembler();
     namespace x86 = asmjit::x86;
 
-    auto ctx_label = cc.template embed_data<remote::RemoteExecutionContext<Traits>>(
-        remote::RemoteExecutionContext<Traits>{});
+    auto ctx_label =
+        cc.template embed_data<remote::RemoteExecutionContext<Traits>>(remote::RemoteExecutionContext<Traits>{});
     cc.register_symbol_public(k_symbol_execution_context.value(), k_symbol_execution_context.text(), ctx_label);
 
     auto label = a.new_label();

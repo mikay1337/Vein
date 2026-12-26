@@ -59,8 +59,8 @@ auto RemoteMemory::write(std::uintptr_t address, const void* buffer, std::size_t
     return Result<void>::err(ErrorCode::InternalError, "NtWriteVirtualMemory unavailable");
 
   SIZE_T bytes = 0;
-  const nt::NtStatus status = ntdll.write_virtual_memory(
-      process_, reinterpret_cast<void*>(address), buffer, size, &bytes);
+  const nt::NtStatus status =
+      ntdll.write_virtual_memory(process_, reinterpret_cast<void*>(address), buffer, size, &bytes);
   if (!nt::nt_success(status))
     return Result<void>::err(nt::make_nt_error("NtWriteVirtualMemory failed", status));
   return Result<void>::ok();
@@ -84,8 +84,8 @@ auto RemoteMemory::allocate(std::uintptr_t preferred_base, std::size_t size, std
 
   void* base = reinterpret_cast<void*>(preferred_base);
   SIZE_T region = size;
-  const nt::NtStatus status = ntdll.allocate_virtual_memory(process_, &base, 0, &region,
-                                                            MEM_RESERVE | MEM_COMMIT, protect);
+  const nt::NtStatus status =
+      ntdll.allocate_virtual_memory(process_, &base, 0, &region, MEM_RESERVE | MEM_COMMIT, protect);
   if (!nt::nt_success(status))
     return Result<std::uintptr_t>::err(nt::make_nt_error("NtAllocateVirtualMemory failed", status));
   const auto allocated = reinterpret_cast<std::uintptr_t>(base);
@@ -165,8 +165,8 @@ auto RemoteMemory::map_view(HANDLE section, std::size_t expected_size, std::uint
   void* base = nullptr;
   SIZE_T view_size = 0;
   constexpr ULONG kViewShare = 1;  // SECTION_INHERIT::ViewShare
-  const nt::NtStatus status = ntdll.map_view_of_section(section, process_, &base, 0, 0, nullptr, &view_size,
-                                                         kViewShare, 0, protect);
+  const nt::NtStatus status =
+      ntdll.map_view_of_section(section, process_, &base, 0, 0, nullptr, &view_size, kViewShare, 0, protect);
   if (!nt::nt_success(status))
     return Result<std::uintptr_t>::err(nt::make_nt_error("NtMapViewOfSection failed", status));
 
@@ -178,8 +178,8 @@ auto RemoteMemory::map_view(HANDLE section, std::size_t expected_size, std::uint
   if (view_size < expected_size)
   {
     rollback();
-    return Result<std::uintptr_t>::err(
-        ErrorCode::RemoteError, "NtMapViewOfSection returned a view smaller than SizeOfImage");
+    return Result<std::uintptr_t>::err(ErrorCode::RemoteError,
+                                       "NtMapViewOfSection returned a view smaller than SizeOfImage");
   }
   if (!fits_target_pointer(mapped) || (requires_low_addresses() && !fits_low_range(mapped)))
   {

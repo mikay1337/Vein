@@ -53,21 +53,21 @@ struct RemoteExecutionContext
   // Header is arranged so every field keeps the same offset on both
   // architectures except routine/argument/result (pointer-sized, after the
   // fixed 0x20-byte prologue). padding0 then bridges to the fxsave offset.
-  std::uint8_t state{0};           // ExecutionState
-  std::uint8_t reserved0[7]{};     //
-  std::uint32_t win32_error{0};    // TEB LastErrorValue captured after routine
-  std::uint32_t stage{0};          // ManualMap stage (written by injection stub)
-  Ptr routine{0};                  // absolute target address of injection routine
-  Ptr argument{0};                 // absolute target address of routine argument
-  Ptr result{0};                   // routine return value (rax/eax)
-  Ptr original_address{0};         // hijack: RIP/EIP to resume at (0 for thread-create)
-  Ptr shellcode_entry{0};          // BasicExecutionModule entry (diagnostics)
+  std::uint8_t state{0};         // ExecutionState
+  std::uint8_t reserved0[7]{};   //
+  std::uint32_t win32_error{0};  // TEB LastErrorValue captured after routine
+  std::uint32_t stage{0};        // ManualMap stage (written by injection stub)
+  Ptr routine{0};                // absolute target address of injection routine
+  Ptr argument{0};               // absolute target address of routine argument
+  Ptr result{0};                 // routine return value (rax/eax)
+  Ptr original_address{0};       // hijack: RIP/EIP to resume at (0 for thread-create)
+  Ptr shellcode_entry{0};        // BasicExecutionModule entry (diagnostics)
   // ManualMap shellcode writes the failing NTSTATUS here (and the failing
   // MapStage into `stage`) before returning 0; host surfaces both in Error.
   std::int32_t nt_status{0};
   std::uint8_t padding0[Traits::is_x64 ? 0x24 : 8]{};  // -> fxsave offset (0x60 / 0x30)
-  std::uint8_t fxsave_area[0x200]{};                 // 512-byte FXSAVE/FXRSTOR image (runtime)
-  std::uint8_t xsave_area[0x2000]{};                 // 8 KiB XSAVE/XRSTOR image (runtime, optional)
+  std::uint8_t fxsave_area[0x200]{};                   // 512-byte FXSAVE/FXRSTOR image (runtime)
+  std::uint8_t xsave_area[0x2000]{};                   // 8 KiB XSAVE/XRSTOR image (runtime, optional)
 };
 
 // Layout guards: the shellcode consumes these offsets as immediates, so a

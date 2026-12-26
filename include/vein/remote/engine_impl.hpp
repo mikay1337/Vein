@@ -23,9 +23,9 @@ namespace vein::remote::detail
 // target arch so engine.cpp can dispatch it to the right instantiation.
 using EmitFn = std::function<void(void* compiler, Arch arch)>;
 
-auto execute_injection_impl(RemoteExecutor& executor, ExecutionMethod method, Arch target_arch,
-                            const Options& options, EmitFn&& emit, RemoteExecutor::DeployHook&& hook,
-                            std::string_view entry_symbol) -> Result<ExecutionOutcome>;
+auto execute_injection_impl(RemoteExecutor& executor, ExecutionMethod method, Arch target_arch, const Options& options,
+                            EmitFn&& emit, RemoteExecutor::DeployHook&& hook, std::string_view entry_symbol)
+    -> Result<ExecutionOutcome>;
 
 }  // namespace vein::remote::detail
 

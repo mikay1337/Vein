@@ -36,8 +36,8 @@ struct StubRegion
 {
   std::uintptr_t base{0};
   std::size_t size{0};
-  std::size_t code_bytes{0};   // real .text size (pre padding)
-  std::size_t data_bytes{0};   // real .data size (pre padding)
+  std::size_t code_bytes{0};  // real .text size (pre padding)
+  std::size_t data_bytes{0};  // real .data size (pre padding)
   // Offset of the .data section inside the region (page aligned).
   std::size_t data_offset(const StubRegion& self) const noexcept
   {
@@ -70,16 +70,14 @@ class Deployment
 {
  public:
   Deployment() = default;
-  Deployment(const Process& process, StubRegion region) noexcept
-      : process_(process.handle()), region_(region)
+  Deployment(const Process& process, StubRegion region) noexcept : process_(process.handle()), region_(region)
   {
   }
 
   Deployment(const Deployment&) = delete;
   auto operator=(const Deployment&) -> Deployment& = delete;
 
-  Deployment(Deployment&& other) noexcept
-      : process_(other.process_), region_(other.region_)
+  Deployment(Deployment&& other) noexcept : process_(other.process_), region_(other.region_)
   {
     other.process_ = nullptr;
     other.region_ = {};
@@ -98,7 +96,10 @@ class Deployment
     return *this;
   }
 
-  ~Deployment() { reset(); }
+  ~Deployment()
+  {
+    reset();
+  }
 
   // Releases the remote region (best effort) and clears ownership.
   auto reset() noexcept -> void
@@ -109,8 +110,14 @@ class Deployment
     region_ = {};
   }
 
-  [[nodiscard]] auto region() const noexcept -> const StubRegion& { return region_; }
-  [[nodiscard]] auto valid() const noexcept -> bool { return region_.base != 0; }
+  [[nodiscard]] auto region() const noexcept -> const StubRegion&
+  {
+    return region_;
+  }
+  [[nodiscard]] auto valid() const noexcept -> bool
+  {
+    return region_.base != 0;
+  }
 
   // Transfers ownership to the caller without freeing.
   auto release() noexcept -> StubRegion
@@ -136,8 +143,8 @@ inline auto align_up(std::size_t value, std::size_t alignment) noexcept -> std::
 // Allocates the region, writes code/data, and flips code to RX. On ANY
 // failure the region is freed before returning (no leak window).
 // `low` requests the below-4GiB allocation policy (cross-bitness matrix).
-auto deploy_stub(const RemoteMemory& mem, const std::vector<std::uint8_t>& code,
-                 const std::vector<std::uint8_t>& data, bool low) -> Result<StubRegion>;
+auto deploy_stub(const RemoteMemory& mem, const std::vector<std::uint8_t>& code, const std::vector<std::uint8_t>& data,
+                 bool low) -> Result<StubRegion>;
 
 // Writes the remote context header fields (routine/argument/original_address/
 // shellcode_entry). `context_offset` is a REGION-relative offset of the
@@ -146,8 +153,7 @@ auto deploy_stub(const RemoteMemory& mem, const std::vector<std::uint8_t>& code,
 template <class Traits>
 auto patch_remote_context(const RemoteMemory& mem, const StubRegion& region, std::uint32_t context_offset,
                           typename Traits::Ptr routine, typename Traits::Ptr argument,
-                          typename Traits::Ptr original_address, typename Traits::Ptr shellcode_entry)
-    -> Result<void>
+                          typename Traits::Ptr original_address, typename Traits::Ptr shellcode_entry) -> Result<void>
 {
   struct Header
   {
