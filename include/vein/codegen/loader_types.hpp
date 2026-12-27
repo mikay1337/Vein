@@ -9,8 +9,8 @@
 //   x86: +0x00 dwFlags(u32), +0x08 path_ptr, +0x0C status_slot,
 //        +0x10 result_slot   (+0x04 is alignment padding)
 //
-// hFile is always NULL (LoadLibraryExW arg 2) and is not stored in the
-// block; the shellcode passes 0 directly.
+// hFile is always NULL (LoadLibraryExW arg 2, called by LoadLibraryX) and is
+// not stored in the block; the shellcode passes 0 directly.
 
 #include <cstddef>
 #include <cstdint>

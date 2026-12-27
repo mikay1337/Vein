@@ -286,43 +286,36 @@ void test_load_library_x(vein::Process& self)
   check(fn != nullptr, "GetProcAddress(magic_value) resolves");
   if (fn != nullptr)
     check(fn() == 0x4D414749u, "magic_value() == 0x4D414749");
+
+  // LoadLibraryX calls kernel32!LoadLibraryExW with Options::load_flags.
+  {
+    vein::Options opts{};
+    opts.load_flags = static_cast<std::uint32_t>(vein::LoadLibraryFlag::SearchApplicationDir);
+    auto flagged =
+        inject_test(self, img.value(), vein::InjectionType::LoadLibraryX, vein::ExecutionType::NtCreateThreadEx, opts);
+    check(flagged.success() && flagged.value().image_base_or_module != 0,
+          "LoadLibraryX(SEARCH_APPLICATION_DIR) succeeds through LoadLibraryExW");
+  }
+
+  // Unknown load_flags bits are rejected before any target access.
+  {
+    vein::Options opts{};
+    opts.load_flags = 0x00010000u;  // not a LOAD_LIBRARY_* bit
+    auto rejected =
+        inject_test(self, img.value(), vein::InjectionType::LoadLibraryX, vein::ExecutionType::NtCreateThreadEx, opts);
+    check(!rejected.success() && rejected.error().code == vein::ErrorCode::InvalidArgument,
+          "unknown load_flags rejected with InvalidArgument");
+  }
 }
 
 void test_loader_variants(vein::Process& self)
 {
-  std::println("[loader] LoadLibraryExW + LdrLoadDll (M7)");
+  std::println("[loader] LdrLoadDll + gated internal variants (M7)");
   const auto path = exe_dir() / "vein_fixture_native.dll";
   auto img = vein::Image::load_file(path);
   check(img.success(), "fixture image loads");
   if (!img)
     return;
-
-  // LoadLibraryExW with no flags: same result contract as LoadLibraryX.
-  {
-    auto res =
-        inject_test(self, img.value(), vein::InjectionType::LoadLibraryExW, vein::ExecutionType::NtCreateThreadEx);
-    check(res.success(), "LoadLibraryExW inject succeeds");
-    if (res)
-    {
-      check(res.value().image_base_or_module != 0, "LoadLibraryExW returned non-null module");
-      const auto mod = reinterpret_cast<HMODULE>(res.value().image_base_or_module);
-      const auto fn = reinterpret_cast<FnU32>(::GetProcAddress(mod, "magic_value"));
-      check(fn != nullptr && fn() == 0x4D414749u, "LoadLibraryExW module exports work");
-    }
-    else
-    {
-      std::println("    error: {} (code {})", res.error().message, static_cast<unsigned>(res.error().code));
-    }
-  }
-
-  // LoadLibraryExW with a search flag: still loads by absolute path.
-  {
-    vein::Options opts{};
-    opts.load_flags = static_cast<std::uint32_t>(vein::LoadLibraryFlag::SearchApplicationDir);
-    auto res = inject_test(self, img.value(), vein::InjectionType::LoadLibraryExW,
-                           vein::ExecutionType::NtCreateThreadEx, opts);
-    check(res.success(), "LoadLibraryExW(SEARCH_APPLICATION_DIR) succeeds");
-  }
 
   // LdrLoadDll: NTSTATUS-driven; base via result slot.
   {
@@ -349,16 +342,6 @@ void test_loader_variants(vein::Process& self)
     auto res = inject_test(self, img.value(), method, vein::ExecutionType::NtCreateThreadEx);
     check(!res.success() && res.error().code == vein::ErrorCode::Unsupported,
           "internal loader variant rejected with Unsupported");
-  }
-
-  // Unknown load_flags bits are rejected before any target access.
-  {
-    vein::Options opts{};
-    opts.load_flags = 0x00010000u;  // not a LOAD_LIBRARY_* bit
-    auto res = inject_test(self, img.value(), vein::InjectionType::LoadLibraryExW,
-                           vein::ExecutionType::NtCreateThreadEx, opts);
-    check(!res.success() && res.error().code == vein::ErrorCode::InvalidArgument,
-          "unknown load_flags rejected with InvalidArgument");
   }
 }
 

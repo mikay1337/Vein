@@ -21,13 +21,10 @@ auto inject_load_library(Process& process, const Image& image, remote::Execution
 auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMethod method, const Options& options)
     -> Result<InjectionResult>;
 
-enum class LoaderKind : std::uint8_t
-{
-  LoadLibraryExW = 0,  // kernel32 LoadLibraryExW(path, nullptr, options.load_flags)
-  LdrLoadDll = 1,      // ntdll LdrLoadDll(nullptr, 0, &unicode_string, &base)
-};
-auto inject_loader(Process& process, const Image& image, LoaderKind kind, remote::ExecutionMethod method,
-                   const Options& options) -> Result<InjectionResult>;
+// ntdll LdrLoadDll(nullptr, 0, &unicode_string, &base): loader-based injection
+// variant (M7). LoadLibraryX performs its own kernel32!LoadLibraryExW call.
+auto inject_ldr_load_dll(Process& process, const Image& image, remote::ExecutionMethod method, const Options& options)
+    -> Result<InjectionResult>;
 
 // M9 C3/C4: unload a ManualMap image (imports/exception table, loader-owned TLS
 // node, dummy entry) and then release its allocation. Used by

@@ -545,7 +545,8 @@ struct LoadLibraryModule
 
 // ---------------------------------------------------------------------------
 // LoadLibraryEx module: (LoaderRequest* req) -> HMODULE
-// Resolves kernel32.LoadLibraryExW in-target, then calls
+// InjectionType::LoadLibraryX calls this module. Resolves
+// kernel32.LoadLibraryExW in-target, then calls
 // LoadLibraryExW(req->path_ptr, NULL, req->dwFlags).
 // req layout: see loader_types.hpp (dwFlags +0x00, path_ptr +0x08 both arches).
 // ---------------------------------------------------------------------------

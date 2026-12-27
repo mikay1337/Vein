@@ -15,8 +15,9 @@
 namespace vein
 {
 
-// dwFlags for InjectionType::LoadLibraryExW (Options::load_flags). Values
-// mirror the Win32 LOAD_LIBRARY_* / DONT_RESOLVE_DLL_REFERENCES constants.
+// dwFlags for InjectionType::LoadLibraryX (Options::load_flags), passed to
+// kernel32!LoadLibraryExW. Values mirror the Win32 LOAD_LIBRARY_* /
+// DONT_RESOLVE_DLL_REFERENCES constants.
 enum class LoadLibraryFlag : std::uint32_t
 {
   None = 0,
@@ -37,9 +38,10 @@ enum class LoadLibraryFlag : std::uint32_t
 
 enum class InjectionType : std::uint8_t
 {
-  LoadLibraryX = 0,        // kernel32 LoadLibraryW via in-target resolver (v1)
-  ManualMap = 1,           // full manual mapping pipeline (v1)
-  LoadLibraryExW = 2,      // kernel32 LoadLibraryExW with Options::load_flags (M7)
+  LoadLibraryX = 0,  // kernel32 LoadLibraryExW(path, NULL, load_flags) via in-target resolver (v1)
+  ManualMap = 1,     // full manual mapping pipeline (v1)
+  // Value 2 was the removed InjectionType::LoadLibraryExW; LoadLibraryX now
+  // performs that call. Existing values stay stable.
   LdrLoadDll = 3,          // ntdll LdrLoadDll via in-target resolver (M7)
   LdrpLoadDll = 4,         // internal ntdll loader API (M7: gated, Unsupported until resolvable)
   LdrpLoadDllInternal = 5  // innermost internal ntdll loader API (M7: gated, Unsupported until resolvable)
@@ -63,7 +65,7 @@ enum class RemoteAllocKind : std::uint8_t
 };
 
 // On success: union of the per-method outputs. `image_base_or_module` is
-// the mapped base (ManualMap) or the HMODULE returned by LoadLibraryW
+// the mapped base (ManualMap) or the HMODULE returned by LoadLibraryExW
 // (LoadLibraryX). `module_result` is DllMain's raw BOOL return (ManualMap)
 // or, for LoadLibraryX, the same HMODULE as `image_base_or_module`.
 // `stage` is the final MapStage reached (ManualMap); MapStage::None for
@@ -84,8 +86,8 @@ struct InjectionResult
   std::uintptr_t remote_alloc_base{0};
   std::size_t remote_alloc_size{0};
   // Appended in M9: allocation kind for ManualMap results (LoadLibraryX and
-  // loader variants report PrivateAllocation diagnostics for their freed
-  // path/slot buffers). `image_base_or_module` may be above `remote_alloc_base`
+  // LdrLoadDll report PrivateAllocation diagnostics for their freed path/slot
+  // buffers). `image_base_or_module` may be above `remote_alloc_base`
   // when Vein's optional base shift is enabled.
   RemoteAllocKind remote_alloc_kind{RemoteAllocKind::PrivateAllocation};
   // Appended in M9.6: true when ManualMap installed TLS through the target
@@ -223,9 +225,9 @@ struct InjectionParam
 
   // --- option fields (mirrors InjectionOptions) ---------------------------
   std::chrono::milliseconds timeout{5000};
-  std::uintptr_t user_data{0};  // DllMain lpReserved (ManualMap)
-  OptionsType options{0};       // 0 == kDefaultManualMapOptions
-  std::uint32_t load_flags{0};  // LoadLibraryExW dwFlags
+  std::uintptr_t user_data{0};               // DllMain lpReserved (ManualMap)
+  OptionsType options{0};                    // 0 == kDefaultManualMapOptions
+  std::uint32_t load_flags{0};               // LoadLibraryX -> kernel32!LoadLibraryExW dwFlags
   std::size_t manual_map_metadata_bytes{0};  // ManualMap private tail reserve
   LogFn log{};
   void* log_context{nullptr};

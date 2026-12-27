@@ -27,8 +27,6 @@ auto method_name(vein::InjectionType method) -> std::string_view
     return "load_library_x";
   case vein::InjectionType::ManualMap:
     return "manual_map";
-  case vein::InjectionType::LoadLibraryExW:
-    return "load_library_exw";
   case vein::InjectionType::LdrLoadDll:
     return "ldr_load_dll";
   case vein::InjectionType::LdrpLoadDll:

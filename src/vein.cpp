@@ -49,8 +49,8 @@ static auto inject_impl(Process& process, const Image& image, InjectionType meth
         ErrorCode::Unsupported,
         "Options.options requests a cloaking/thread-creation/LinkModule option not implemented yet");
   if (options.load_flags & ~0x0000FE7Fu)
-    return Result<InjectionResult>::err(ErrorCode::InvalidArgument,
-                                        "unknown Options.load_flags bits set (not a LOAD_LIBRARY_* flag)");
+    return Result<InjectionResult>::err(
+        ErrorCode::InvalidArgument, "unknown Options.load_flags bits set (not a LOAD_LIBRARY_* flag for LoadLibraryX)");
   if (options.timeout.count() < 0)
     return Result<InjectionResult>::err(ErrorCode::InvalidArgument, "Options.timeout must be non-negative");
   if (options.manual_map_metadata_bytes != 0 && method != InjectionType::ManualMap)
@@ -83,10 +83,8 @@ static auto inject_impl(Process& process, const Image& image, InjectionType meth
     return detail::inject_load_library(process, image, exec_method, options);
   case InjectionType::ManualMap:
     return detail::inject_manual_map(process, image, exec_method, options);
-  case InjectionType::LoadLibraryExW:
-    return detail::inject_loader(process, image, detail::LoaderKind::LoadLibraryExW, exec_method, options);
   case InjectionType::LdrLoadDll:
-    return detail::inject_loader(process, image, detail::LoaderKind::LdrLoadDll, exec_method, options);
+    return detail::inject_ldr_load_dll(process, image, exec_method, options);
   case InjectionType::LdrpLoadDll:
   case InjectionType::LdrpLoadDllInternal:
     // Internal ntdll loader entry points are not exported; locating them

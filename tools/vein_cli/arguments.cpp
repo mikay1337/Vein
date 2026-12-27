@@ -68,8 +68,6 @@ auto parse_method(std::wstring_view value, InjectionType& method) -> bool
     method = InjectionType::LoadLibraryX;
   else if (name == L"manual_map" || name == L"manualmap")
     method = InjectionType::ManualMap;
-  else if (name == L"load_library_exw" || name == L"loadlibraryexw")
-    method = InjectionType::LoadLibraryExW;
   else if (name == L"ldr_load_dll" || name == L"ldrloaddll")
     method = InjectionType::LdrLoadDll;
   else if (name == L"ldrp_load_dll" || name == L"ldrploaddll")
@@ -233,32 +231,33 @@ auto parse_arguments(std::span<const std::wstring_view> args) -> ParseResult
       }
       parsed.timeout_ms = static_cast<std::uint32_t>(numeric);
     }
-    else if (flag == L"-user_data" || flag == L"--user_data" || flag == L"-user-data" || flag == L"--user-data" ||
-             flag == L"-load_flags" || flag == L"--load_flags" || flag == L"-load-flags" || flag == L"--load-flags")
+    else if (flag == L"-user_data" || flag == L"--user_data" || flag == L"-user-data" || flag == L"--user-data")
     {
       if (!parse_unsigned(value, numeric))
       {
         result.error = "numeric option value is invalid";
         return result;
       }
-      if (flag == L"-user_data" || flag == L"--user_data" || flag == L"-user-data" || flag == L"--user-data")
+      if (numeric > std::numeric_limits<std::uintptr_t>::max())
       {
-        if (numeric > std::numeric_limits<std::uintptr_t>::max())
-        {
-          result.error = "-user-data does not fit in the host pointer width";
-          return result;
-        }
-        parsed.user_data = static_cast<std::uintptr_t>(numeric);
+        result.error = "-user-data does not fit in the host pointer width";
+        return result;
       }
-      else
+      parsed.user_data = static_cast<std::uintptr_t>(numeric);
+    }
+    else if (flag == L"-load_flags" || flag == L"--load_flags" || flag == L"-load-flags" || flag == L"--load-flags")
+    {
+      if (!parse_unsigned(value, numeric))
       {
-        if (numeric > std::numeric_limits<std::uint32_t>::max())
-        {
-          result.error = "-load-flags must fit in 32 bits";
-          return result;
-        }
-        parsed.load_flags = static_cast<std::uint32_t>(numeric);
+        result.error = "numeric option value is invalid";
+        return result;
       }
+      if (numeric > std::numeric_limits<std::uint32_t>::max())
+      {
+        result.error = "-load-flags must fit in 32 bits";
+        return result;
+      }
+      parsed.load_flags = static_cast<std::uint32_t>(numeric);
     }
     else
     {
@@ -337,8 +336,8 @@ Target:
   -name <process.exe>        Case-insensitive exact process image name; ambiguous names fail
 
 Injection:
-  -method <name>             load_library_x (default), manual_map, load_library_exw,
-                             ldr_load_dll, ldrp_load_dll, ldrp_load_dll_internal
+  -method <name>             load_library_x (default), manual_map, ldr_load_dll,
+                             ldrp_load_dll, ldrp_load_dll_internal
   -full-memory               Read the DLL into memory and inject ManualMap via Image::from_memory
                              (requires -method manual_map; loader methods stay file-backed)
   -execution <name>          nt_create_thread_ex (default) or thread_hijack
@@ -346,7 +345,7 @@ Injection:
   -base <image_base>         Optional -unload selector: mapped image base (works for memory-only DLLs)
   -timeout <milliseconds>    Timeout (default: 5000)
   -user-data <value>         DllMain lpReserved value (decimal or 0x-prefixed hexadecimal)
-  -load-flags <value>        LoadLibraryExW flags (decimal or 0x-prefixed hexadecimal)
+  -load-flags <value>        LoadLibraryX flags for kernel32!LoadLibraryExW (decimal or 0x-prefixed hexadecimal)
   -option <name>             Enable a ManualMap option (starts from Vein defaults)
   -no-option <name>          Disable a ManualMap option (starts from Vein defaults)
   -unload                    Unload a loader-managed DLL or a ManualMap image tracked in the target

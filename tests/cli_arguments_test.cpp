@@ -70,6 +70,8 @@ void test_invalid_arguments()
   check(!parse({L"-pid", L"12x", L"-path", L"inject.dll"}).success(), "malformed PID is rejected");
   check(!parse({L"-pid", L"10", L"-method", L"unknown", L"-path", L"inject.dll"}).success(),
         "unknown method is rejected");
+  check(!parse({L"-pid", L"10", L"-method", L"load_library_exw", L"-path", L"inject.dll"}).success(),
+        "removed load_library_exw method is rejected");
   check(!parse({L"-pid", L"10", L"-path", L"inject.dll", L"-option", L"unknown"}).success(),
         "unknown ManualMap option is rejected");
   check(!parse({L"-pid", L"10", L"-path"}).success(), "missing flag value is rejected");

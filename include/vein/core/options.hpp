@@ -157,8 +157,8 @@ struct InjectionOptions
   // (see make_options). 0 = kDefaultManualMapOptions.
   OptionsType options{0};
 
-  // LoadLibraryExW (InjectionType::LoadLibraryExW): dwFlags passed to
-  // LoadLibraryExW (LoadLibraryFlag bitmask). Ignored by other methods.
+  // LoadLibraryX: dwFlags passed to kernel32!LoadLibraryExW
+  // (LoadLibraryFlag bitmask). Ignored by other methods.
   std::uint32_t load_flags{0};
 
   // ManualMap only: extra bytes reserved at the tail of the private image

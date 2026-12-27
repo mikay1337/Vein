@@ -139,16 +139,17 @@ has that name, the command fails and prints the matching PIDs rather than
 choosing one arbitrarily. The target is opened with Vein's standard process
 access rights.
 
-Supported methods are `load_library_x` (default), `manual_map`,
-`load_library_exw`, `ldr_load_dll`, `ldrp_load_dll`, and
-`ldrp_load_dll_internal`. The last two currently return `Unsupported` as
-documented above. `-execution` accepts `nt_create_thread_ex` (default) or
-`thread_hijack`. Optional flags include `-timeout <ms>`, `-user-data <value>`,
-`-load-flags <value>`, `-option <manual-map-option>`, `-no-option
-<manual-map-option>`, `-full-memory`, `-unload`, `-verbose`, and `-help`.
-Numeric option values accept decimal or `0x` hexadecimal notation. Shift has
-no numeric CLI argument: `-option shift_module_base` only enables shifting,
-and Vein chooses the internal image shift value.
+Supported methods are `load_library_x` (default), `manual_map`, `ldr_load_dll`,
+`ldrp_load_dll`, and `ldrp_load_dll_internal`. `load_library_x` calls
+`kernel32!LoadLibraryExW(path, NULL, load_flags)`. The last two currently
+return `Unsupported` as documented above. `-execution` accepts
+`nt_create_thread_ex` (default) or `thread_hijack`. Optional flags include
+`-timeout <ms>`, `-user-data <value>`, `-load-flags <value>`,
+`-option <manual-map-option>`, `-no-option <manual-map-option>`,
+`-full-memory`, `-unload`, `-verbose`, and `-help`. Numeric option values
+accept decimal or `0x` hexadecimal notation. Shift has no numeric CLI
+argument: `-option shift_module_base` only enables shifting, and Vein chooses
+the internal image shift value.
 
 `-full-memory` is a ManualMap-only input mode: the CLI reads the DLL bytes
 into a local buffer and builds the image with `Image::from_memory` instead of
@@ -342,9 +343,9 @@ migrate them to `InjectionParam` or `InjectionBuilder`.
 ```cpp
 enum class InjectionType : std::uint8_t
 {
-  LoadLibraryX = 0,        // kernel32 LoadLibraryW (v1)
+  LoadLibraryX = 0,        // kernel32 LoadLibraryExW(path, NULL, load_flags) (v1)
   ManualMap = 1,           // full manual mapping pipeline (v1)
-  LoadLibraryExW = 2,      // kernel32 LoadLibraryExW + Options::load_flags (M7)
+  // Value 2 was the removed LoadLibraryExW type; LoadLibraryX performs that call.
   LdrLoadDll = 3,          // ntdll LdrLoadDll (M7)
   LdrpLoadDll = 4,         // internal ntdll API: Unsupported until resolvable (M7)
   LdrpLoadDllInternal = 5  // internal ntdll API: Unsupported until resolvable (M7)
@@ -361,8 +362,8 @@ enum class Arch : std::uint8_t { Unknown = 0, X86 = 1, X64 = 2 };
 `SearchDefaultDirs`, `SafeCurrentDirs`, `SearchSystem32NoForwarder`,
 `OsIntegrityContinuity`).
 
-Loader-based methods (`LoadLibraryX`, `LoadLibraryExW`, `LdrLoadDll`)
-require a file-backed image (`Image::load_file`) — the target loads by path.
+Loader-based methods (`LoadLibraryX`, `LdrLoadDll`) require a file-backed image
+(`Image::load_file`) — the target loads by path.
 `LdrpLoadDll`/`LdrpLoadDllInternal` currently fail with
 `ErrorCode::Unsupported`: the internal entry points are not exported and a
 per-build scan gated on the target ntdll TimeDateStamp is not implemented;
@@ -404,7 +405,7 @@ struct InjectionOptions {
   std::chrono::milliseconds timeout{5000};
   std::uintptr_t user_data{0};   // lpReserved for DllMain(DLL_PROCESS_ATTACH)
   OptionsType options{0};        // 0 == kDefaultManualMapOptions
-  std::uint32_t load_flags{0};   // LoadLibraryExW dwFlags
+  std::uint32_t load_flags{0};   // LoadLibraryX kernel32!LoadLibraryExW dwFlags
   std::size_t manual_map_metadata_bytes{0};  // ManualMap private tail reservation
   LogFn log{};                   // user-defined host log callback
   void* log_context{nullptr};    // opaque pointer passed as 3rd callback arg
@@ -454,9 +455,10 @@ using Options = InjectionOptions;  // option payload type
   3rd argument. It runs on the calling host thread during `inject()`
   (validation, allocation, failure, completion); it is never called from the
   target. Empty `LogFn` costs nothing.
-- `load_flags` — `dwFlags` for `InjectionType::LoadLibraryExW`
-  (`LoadLibraryFlag` bitmask); ignored by other methods. Unknown bits are
-  rejected with `ErrorCode::InvalidArgument`.
+- `load_flags` — `dwFlags` for `InjectionType::LoadLibraryX`, which calls
+  `kernel32!LoadLibraryExW(path, NULL, load_flags)` (`LoadLibraryFlag`
+  bitmask); ignored by other methods. Unknown bits are rejected with
+  `ErrorCode::InvalidArgument`.
 - `manual_map_metadata_bytes` — ManualMap only. Reserves a page-rounded extra
   range at the tail of the private image allocation (after any embedded
   loader-owned TLS aux block) for caller-owned tracking metadata. A non-zero
@@ -654,9 +656,9 @@ Validated enumeration of all processes/threads
 | x86 → x64 | parse only | parse only | **no** — WOW64 cannot create threads in a native x64 target (`STATUS_ACCESS_DENIED`) | **no** — `ErrorCode::UnsupportedCrossBitness` |
 
 Image arch must match target arch (`ErrorCode::ArchMismatch` otherwise).
-`LoadLibraryExW` / `LdrLoadDll` follow the same matrix as `LoadLibraryX`
-(path-based); `LdrpLoadDll` / `LdrpLoadDllInternal` are `Unsupported`
-everywhere until the per-build resolver lands.
+`LdrLoadDll` follows the same matrix as `LoadLibraryX` (path-based);
+`LdrpLoadDll` / `LdrpLoadDllInternal` are `Unsupported` everywhere until the
+per-build resolver lands.
 
 ## Limitations
 
