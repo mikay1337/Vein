@@ -315,11 +315,11 @@ struct FindExportModule
       auto epilogue = a.new_label();
 
       a.mov(x86::eax, x86::dword_ptr(x86::rbx, 0x3C));  // e_lfanew
-      a.lea(x86::r8, x86::ptr(x86::rbx, x86::rax));      // nt headers
-      a.lea(x86::rcx, x86::ptr(x86::r8, 24));            // optional header
+      a.lea(x86::r8, x86::ptr(x86::rbx, x86::rax));     // nt headers
+      a.lea(x86::rcx, x86::ptr(x86::r8, 24));           // optional header
       a.cmp(x86::word_ptr(x86::rcx), asmjit::Imm(0x20B));
       a.je(is64);
-      a.mov(x86::eax, x86::dword_ptr(x86::rcx, 96));   // PE32 export RVA
+      a.mov(x86::eax, x86::dword_ptr(x86::rcx, 96));  // PE32 export RVA
       a.mov(x86::qword_ptr(x86::rsp, 0), x86::rax);
       a.mov(x86::eax, x86::dword_ptr(x86::rcx, 100));  // PE32 export size
       a.mov(x86::qword_ptr(x86::rsp, 8), x86::rax);
@@ -373,7 +373,7 @@ struct FindExportModule
       a.mov(x86::rax, x86::qword_ptr(x86::rsp, 48));
       a.mov(x86::rcx, x86::qword_ptr(x86::rsp, 40));  // ordinals[]
       a.movzx(x86::eax, x86::word_ptr(x86::rcx, x86::rax, 1));
-      a.mov(x86::rcx, x86::qword_ptr(x86::rsp, 24));  // functions[]
+      a.mov(x86::rcx, x86::qword_ptr(x86::rsp, 24));           // functions[]
       a.mov(x86::eax, x86::dword_ptr(x86::rcx, x86::rax, 2));  // fn RVA
       a.cmp(x86::rax, x86::qword_ptr(x86::rsp, 0));
       a.jb(no_fwd);
@@ -431,8 +431,8 @@ struct FindExportModule
       auto epilogue = a.new_label();
 
       a.mov(x86::eax, x86::dword_ptr(x86::edi, 0x3C));  // e_lfanew
-      a.lea(x86::esi, x86::ptr(x86::edi, x86::eax));     // nt headers
-      a.lea(x86::eax, x86::ptr(x86::esi, 24));           // optional header
+      a.lea(x86::esi, x86::ptr(x86::edi, x86::eax));    // nt headers
+      a.lea(x86::eax, x86::ptr(x86::esi, 24));          // optional header
       a.cmp(x86::word_ptr(x86::eax), asmjit::Imm(0x20B));
       a.je(is64);
       a.mov(x86::ecx, x86::dword_ptr(x86::eax, 96));
@@ -468,7 +468,7 @@ struct FindExportModule
       a.jae(not_found);
       a.mov(x86::edx, x86::dword_ptr(x86::ebp, -0x20));  // names[]
       a.mov(x86::edx, x86::dword_ptr(x86::edx, x86::eax, 2));
-      a.lea(x86::edx, x86::ptr(x86::edi, x86::edx));  // cur name ptr
+      a.lea(x86::edx, x86::ptr(x86::edi, x86::edx));           // cur name ptr
       a.mov(x86::dword_ptr(x86::ebp, -0x2C), asmjit::Imm(0));  // k = 0
       a.bind(scmp_loop);
       a.mov(x86::ecx, x86::dword_ptr(x86::ebp, -0x2C));
@@ -492,7 +492,7 @@ struct FindExportModule
       a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x28));
       a.mov(x86::ecx, x86::dword_ptr(x86::ebp, -0x24));  // ordinals[]
       a.movzx(x86::eax, x86::word_ptr(x86::ecx, x86::eax, 1));
-      a.mov(x86::ecx, x86::dword_ptr(x86::ebp, -0x1C));  // functions[]
+      a.mov(x86::ecx, x86::dword_ptr(x86::ebp, -0x1C));        // functions[]
       a.mov(x86::eax, x86::dword_ptr(x86::ecx, x86::eax, 2));  // fn RVA
       a.cmp(x86::eax, x86::dword_ptr(x86::ebp, -0x10));
       a.jb(no_fwd);
@@ -500,7 +500,7 @@ struct FindExportModule
       a.sub(x86::ecx, x86::dword_ptr(x86::ebp, -0x10));
       a.cmp(x86::ecx, x86::dword_ptr(x86::ebp, -0x14));
       a.jae(no_fwd);
-      a.add(x86::eax, x86::edi);  // absolute string ptr (consumers deref it)
+      a.add(x86::eax, x86::edi);                 // absolute string ptr (consumers deref it)
       a.or_(x86::eax, asmjit::Imm(0x80000000));  // tag: forwarder
       a.jmp(epilogue);
       a.bind(no_fwd);

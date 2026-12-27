@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <print>
 #include <vector>
 
 #include "vein/core/result.hpp"
@@ -154,7 +155,7 @@ bool test_ntdll_symbol_resolution()
   {
     // Unresolved. Require the report to be consistent: nothing half-resolved,
     // and the rollback gate must be closed.
-    std::printf("  ntdll symbols unresolved (no PDB access) - manual TLS fallback\n");
+    std::println("  ntdll symbols unresolved (no PDB access) - manual TLS fallback");
     return resolved.handle_prologue == 0 && resolved.release_tls_rva == 0 && resolved.release_prologue == 0 && !gate;
   }
 
@@ -228,8 +229,8 @@ bool test_ntdll_symbol_resolution()
   if (!memory.read(ntdll_base + resolved.tls_list_rva, &link, sizeof(link)) || link == 0)
     return false;
 
-  std::printf("  ntdll symbols: handle=0x%X list=0x%X release=0x%X pdb=%s age=%u\n", resolved.handle_tls_rva,
-              resolved.tls_list_rva, resolved.release_tls_rva, resolved.pdb_name.c_str(), resolved.pdb_age);
+  std::println("  ntdll symbols: handle=0x{:X} list=0x{:X} release=0x{:X} pdb={} age={}", resolved.handle_tls_rva,
+               resolved.tls_list_rva, resolved.release_tls_rva, resolved.pdb_name, resolved.pdb_age);
   return true;
 }
 
@@ -251,14 +252,13 @@ bool test_pdb_identity_validation()
   const auto* dos = reinterpret_cast<const std::uint8_t*>(ntdll_base);
   const auto e_lfanew = *reinterpret_cast<const std::uint32_t*>(dos + 0x3C);
   const auto size_of_image = *reinterpret_cast<const std::uint32_t*>(dos + e_lfanew + 24 + 0x38);
-  const auto resolved =
-      vein::loadedr::resolve_ntdll_tls_symbols(process.value(), memory, ntdll_base, size_of_image);
+  const auto resolved = vein::loadedr::resolve_ntdll_tls_symbols(process.value(), memory, ntdll_base, size_of_image);
   bool guid_known = false;
   for (const auto byte : resolved.pdb_guid)
     guid_known = guid_known || byte != 0;
   if (resolved.pdb_name.empty() || !guid_known)
   {
-    std::printf("  PDB identity validation skipped (no PDB access)\n");
+    std::println("  PDB identity validation skipped (no PDB access)");
     return true;
   }
 
@@ -269,8 +269,8 @@ bool test_pdb_identity_validation()
   const fs::path root(vein::loadedr::symbol_cache_dir());
   if (fs::is_directory(root, ec))
   {
-    for (auto it = fs::recursive_directory_iterator(root, ec);
-         !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+    for (auto it = fs::recursive_directory_iterator(root, ec); !ec && it != fs::recursive_directory_iterator();
+         it.increment(ec))
     {
       if (!it->is_regular_file() || it->path().filename() != resolved.pdb_name)
         continue;
@@ -283,7 +283,7 @@ bool test_pdb_identity_validation()
   }
   if (cached.empty())
   {
-    std::printf("  PDB identity validation skipped (no matching cached PDB)\n");
+    std::println("  PDB identity validation skipped (no matching cached PDB)");
     return true;
   }
 
@@ -318,7 +318,7 @@ bool test_pdb_identity_validation()
   fs::remove(truncated, ec);
   if (!rejected)
     return false;
-  std::printf("  PDB identity validated: %s age=%u\n", resolved.pdb_name.c_str(), resolved.pdb_age);
+  std::println("  PDB identity validated: {} age={}", resolved.pdb_name, resolved.pdb_age);
   return true;
 #else
   return true;
@@ -345,7 +345,7 @@ int main()
   bool ok = true;
   auto run = [&ok](const char* name, bool (*fn)()) {
     const bool passed = fn();
-    std::fprintf(stderr, "%s: %s\n", name, passed ? "PASS" : "FAIL");
+    std::println(stderr, "{}: {}", name, passed ? "PASS" : "FAIL");
     ok &= passed;
   };
   run("test_result", &test_result);
@@ -359,9 +359,9 @@ int main()
   run("test_handle_raii", &test_handle_raii);
   if (!ok)
   {
-    std::fprintf(stderr, "foundation_test FAILED\n");
+    std::println(stderr, "foundation_test FAILED");
     return 1;
   }
-  std::fprintf(stdout, "foundation_test OK\n");
+  std::println("foundation_test OK");
   return 0;
 }

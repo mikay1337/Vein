@@ -37,10 +37,10 @@ struct MmLoaderLockModule
 
     const auto ntdll_wide = to_wide("ntdll.dll");
     auto l_ntdll_wide = cc.embed_data(ntdll_wide.data(), ntdll_wide.size() * sizeof(wchar_t));
-    auto l_ldrlock_name = cc.embed_data(mm::cstr_bytes("LdrLockLoaderLock").data(),
-                                        mm::cstr_bytes("LdrLockLoaderLock").size());
-    auto l_ldrunlock_name = cc.embed_data(mm::cstr_bytes("LdrUnlockLoaderLock").data(),
-                                          mm::cstr_bytes("LdrUnlockLoaderLock").size());
+    auto l_ldrlock_name =
+        cc.embed_data(mm::cstr_bytes("LdrLockLoaderLock").data(), mm::cstr_bytes("LdrLockLoaderLock").size());
+    auto l_ldrunlock_name =
+        cc.embed_data(mm::cstr_bytes("LdrUnlockLoaderLock").data(), mm::cstr_bytes("LdrUnlockLoaderLock").size());
 
     if constexpr (Traits::is_x64)
     {
@@ -101,10 +101,10 @@ struct MmLoaderLockModule
       a.mov(x86::eax, x86::dword_ptr(x86::ebp, mm::MmEmit<Traits>::kReqSlot));
       a.mov(x86::edx, x86::dword_ptr(x86::ebp, -0x108));
       a.mov(x86::dword_ptr(x86::eax, static_cast<std::int32_t>(Req::loader_unlock_fn)), x86::edx);
-      a.mov(x86::dword_ptr(x86::ebp, -0x110), asmjit::Imm(0));     // disposition
-      a.lea(x86::eax, x86::ptr(x86::ebp, -0x110));                 // arg2 Disposition*
-      a.lea(x86::ecx, x86::ptr(x86::ebp, -0x100));                 // arg3 Cookie*
-      a.mov(x86::edx, asmjit::Imm(0));                             // arg1 Flags
+      a.mov(x86::dword_ptr(x86::ebp, -0x110), asmjit::Imm(0));  // disposition
+      a.lea(x86::eax, x86::ptr(x86::ebp, -0x110));              // arg2 Disposition*
+      a.lea(x86::ecx, x86::ptr(x86::ebp, -0x100));              // arg3 Cookie*
+      a.mov(x86::edx, asmjit::Imm(0));                          // arg1 Flags
       a.mov(x86::esi, x86::dword_ptr(x86::ebp, -0x10C));
       frame.call3(x86::esi, x86::edx, x86::eax, x86::ecx);
       a.test(x86::eax, x86::eax);

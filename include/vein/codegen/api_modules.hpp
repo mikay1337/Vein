@@ -119,7 +119,7 @@ void emit_resolve_common(Compiler<Traits>& cc, asmjit::Label find_module, asmjit
     a.xor_(x86::rax, x86::rdx);
     // Copy DLL part to wide scratch as UTF-16, append L".dll".
     a.lea(x86::r14, x86::ptr(x86::rsp, 0x20));  // wide buf
-    a.xor_(x86::r8d, x86::r8d);                  // i = 0
+    a.xor_(x86::r8d, x86::r8d);                 // i = 0
     auto copy_loop = a.new_label();
     auto copy_done = a.new_label();
     a.bind(copy_loop);
@@ -234,11 +234,11 @@ void emit_resolve_common(Compiler<Traits>& cc, asmjit::Label find_module, asmjit
     a.jmp(epilogue);
 
     a.bind(fwd_found);
-    a.xor_(x86::eax, asmjit::Imm(0x80000000));  // strip tag
+    a.xor_(x86::eax, asmjit::Imm(0x80000000));         // strip tag
     a.mov(x86::dword_ptr(x86::ebp, -0x20), x86::eax);  // fwd ptr
     // wide scratch at ebp-0xF0, size 0xC0 (96 wchars max).
     a.lea(x86::esi, x86::dword_ptr(x86::ebp, -0xF0));  // wide buf
-    a.xor_(x86::ecx, x86::ecx);                          // i = 0
+    a.xor_(x86::ecx, x86::ecx);                        // i = 0
     auto copy_loop = a.new_label();
     auto copy_done = a.new_label();
     a.bind(copy_loop);
@@ -293,22 +293,22 @@ void emit_resolve_common(Compiler<Traits>& cc, asmjit::Label find_module, asmjit
     a.test(x86::eax, x86::eax);
     a.je(fail);
     a.lea(x86::ecx, x86::ptr(load_library_label));
-    a.push(x86::ecx);                       // name (arg2, pushed first)
-    a.push(x86::eax);                       // module (arg1)
+    a.push(x86::ecx);  // name (arg2, pushed first)
+    a.push(x86::eax);  // module (arg1)
     call_sibling(cc, find_export);
     a.test(x86::eax, x86::eax);
     a.je(fail);
     a.test(x86::eax, asmjit::Imm(0x80000000));
-    a.jne(fwd_found);                       // forwarded: retry through fwd_found
+    a.jne(fwd_found);  // forwarded: retry through fwd_found
     a.bind(call_load_library);
     a.mov(x86::esi, x86::eax);
     a.lea(x86::eax, x86::ptr(x86::ebp, -0xF0));
-    a.push(x86::eax);                       // "<api-set>.dll"
+    a.push(x86::eax);  // "<api-set>.dll"
     a.call(x86::esi);
     a.test(x86::eax, x86::eax);
     a.je(fail);
     a.bind(have_module);
-    a.mov(x86::edi, x86::eax);  // target module
+    a.mov(x86::edi, x86::eax);                         // target module
     a.mov(x86::ebx, x86::dword_ptr(x86::ebp, -0x24));  // name
     a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x2C));
     a.dec(x86::eax);
@@ -419,7 +419,8 @@ struct GetProcAddressModule
 template <class Traits>
 struct LoadLibraryModule
 {
-  using requirements = depends_on<FindModuleByNameModule<Traits>, FindExportModule<Traits>, GetProcAddressModule<Traits>>;
+  using requirements =
+      depends_on<FindModuleByNameModule<Traits>, FindExportModule<Traits>, GetProcAddressModule<Traits>>;
   static constexpr auto symbol = Symbol("LoadLibraryW");
 
   static auto emit(Compiler<Traits>& cc) -> asmjit::Label
@@ -517,8 +518,8 @@ struct LoadLibraryModule
       a.je(fail);
       a.mov(x86::edi, x86::eax);  // kernel32 base
       a.lea(x86::eax, x86::ptr(func_label));
-      a.push(x86::eax);   // name (arg2)
-      a.push(x86::edi);   // module (arg1)
+      a.push(x86::eax);                    // name (arg2)
+      a.push(x86::edi);                    // module (arg1)
       detail::call_sibling(cc, get_proc);  // forwarder-following (see x64 note)
       // stdcall callee cleans 8 bytes.
       a.test(x86::eax, x86::eax);
@@ -544,14 +545,16 @@ struct LoadLibraryModule
 
 // ---------------------------------------------------------------------------
 // LoadLibraryEx module: (LoaderRequest* req) -> HMODULE
-// Resolves kernel32.LoadLibraryExW in-target, then calls
+// InjectionType::LoadLibraryX calls this module. Resolves
+// kernel32.LoadLibraryExW in-target, then calls
 // LoadLibraryExW(req->path_ptr, NULL, req->dwFlags).
 // req layout: see loader_types.hpp (dwFlags +0x00, path_ptr +0x08 both arches).
 // ---------------------------------------------------------------------------
 template <class Traits>
 struct LoadLibraryExModule
 {
-  using requirements = depends_on<FindModuleByNameModule<Traits>, FindExportModule<Traits>, GetProcAddressModule<Traits>>;
+  using requirements =
+      depends_on<FindModuleByNameModule<Traits>, FindExportModule<Traits>, GetProcAddressModule<Traits>>;
   static constexpr auto symbol = Symbol("LoadLibraryExW");
 
   static auto emit(Compiler<Traits>& cc) -> asmjit::Label
@@ -594,8 +597,8 @@ struct LoadLibraryExModule
       a.test(x86::rax, x86::rax);
       a.je(fail);
       a.mov(x86::rcx, x86::qword_ptr(x86::r12, 0x08));  // path
-      a.xor_(x86::edx, x86::edx);                        // hFile = NULL
-      a.mov(x86::r8d, x86::dword_ptr(x86::r12, 0x00));   // dwFlags
+      a.xor_(x86::edx, x86::edx);                       // hFile = NULL
+      a.mov(x86::r8d, x86::dword_ptr(x86::r12, 0x00));  // dwFlags
       a.call(x86::rax);
       a.add(x86::rsp, asmjit::Imm(32));
       a.pop(x86::r15);
@@ -634,20 +637,20 @@ struct LoadLibraryExModule
       a.je(fail);
       a.mov(x86::edi, x86::eax);  // kernel32 base
       a.lea(x86::eax, x86::ptr(func_label));
-      a.push(x86::eax);   // name (arg2)
-      a.push(x86::edi);   // module (arg1)
+      a.push(x86::eax);  // name (arg2)
+      a.push(x86::edi);  // module (arg1)
       detail::call_sibling(cc, get_proc);
       a.test(x86::eax, x86::eax);
       a.je(fail);
       a.mov(x86::esi, x86::eax);  // LoadLibraryExW fn (survives pushes below)
       // Push args right-to-left: (flags, NULL placeholder, path); stdcall
       // callee cleans 12. The middle slot is zeroed after the pushes.
-      a.push(x86::dword_ptr(x86::ebx, 0x00));  // arg3 = dwFlags
-      a.push(x86::eax);                        // arg2 placeholder (zeroed below)
-      a.mov(x86::eax, x86::dword_ptr(x86::ebx, 0x08));  // path
-      a.push(x86::eax);  // arg1 = path
+      a.push(x86::dword_ptr(x86::ebx, 0x00));              // arg3 = dwFlags
+      a.push(x86::eax);                                    // arg2 placeholder (zeroed below)
+      a.mov(x86::eax, x86::dword_ptr(x86::ebx, 0x08));     // path
+      a.push(x86::eax);                                    // arg1 = path
       a.mov(x86::dword_ptr(x86::esp, 4), asmjit::Imm(0));  // arg2 = NULL (hFile)
-      a.call(x86::esi);  // stdcall, callee cleans 12 bytes
+      a.call(x86::esi);                                    // stdcall, callee cleans 12 bytes
       a.pop(x86::edi);
       a.pop(x86::esi);
       a.pop(x86::ebx);
@@ -680,7 +683,8 @@ struct LoadLibraryExModule
 template <class Traits>
 struct LdrLoadDllModule
 {
-  using requirements = depends_on<FindModuleByNameModule<Traits>, FindExportModule<Traits>, GetProcAddressModule<Traits>>;
+  using requirements =
+      depends_on<FindModuleByNameModule<Traits>, FindExportModule<Traits>, GetProcAddressModule<Traits>>;
   static constexpr auto symbol = Symbol("LdrLoadDll");
 
   static auto emit(Compiler<Traits>& cc) -> asmjit::Label
@@ -801,7 +805,7 @@ struct LdrLoadDllModule
       a.push(x86::esi);
       a.push(x86::edi);
       a.sub(x86::esp, asmjit::Imm(0x80));
-      a.mov(x86::eax, x86::dword_ptr(x86::ebp, 8));   // req
+      a.mov(x86::eax, x86::dword_ptr(x86::ebp, 8));  // req
       a.mov(x86::dword_ptr(x86::ebp, -0x14), x86::eax);
       a.lea(x86::eax, x86::ptr(ntdll_label));
       a.push(x86::eax);
@@ -811,8 +815,8 @@ struct LdrLoadDllModule
       a.je(fail_status);
       a.mov(x86::edi, x86::eax);  // ntdll base
       a.lea(x86::eax, x86::ptr(func_label));
-      a.push(x86::eax);   // name (arg2)
-      a.push(x86::edi);   // module (arg1)
+      a.push(x86::eax);  // name (arg2)
+      a.push(x86::edi);  // module (arg1)
       detail::call_sibling(cc, get_proc);
       a.test(x86::eax, x86::eax);
       a.je(fail_status);
@@ -823,23 +827,23 @@ struct LdrLoadDllModule
       a.add(x86::eax, x86::eax);                         // bytes
       a.mov(x86::word_ptr(x86::ebp, -0x30), x86::ax);    // Length
       a.lea(x86::ecx, x86::ptr(x86::eax, 2));
-      a.mov(x86::word_ptr(x86::ebp, -0x2E), x86::cx);    // MaximumLength
-      a.mov(x86::eax, x86::dword_ptr(x86::ebx, 0x08));   // path
-      a.mov(x86::dword_ptr(x86::ebp, -0x2C), x86::eax);  // Buffer (+4 on x86)
+      a.mov(x86::word_ptr(x86::ebp, -0x2E), x86::cx);          // MaximumLength
+      a.mov(x86::eax, x86::dword_ptr(x86::ebx, 0x08));         // path
+      a.mov(x86::dword_ptr(x86::ebp, -0x2C), x86::eax);        // Buffer (+4 on x86)
       a.mov(x86::dword_ptr(x86::ebp, -0x20), asmjit::Imm(0));  // base = 0
       // Push args right-to-left: (&base, &str, chars, NULL); LdrLoadDll is
       // stdcall (callee cleans 16 bytes).
       a.lea(x86::eax, x86::ptr(x86::ebp, -0x20));
       a.push(x86::eax);  // arg4 = &BaseAddress
       a.lea(x86::eax, x86::ptr(x86::ebp, -0x30));
-      a.push(x86::eax);  // arg3 = &str (on stack at [esp+8] after arg2/arg1)
-      a.push(x86::eax);  // arg2 = &str (placeholder, zeroed below)
-      a.push(x86::eax);  // arg1 = &str (placeholder, zeroed below)
-      a.mov(x86::dword_ptr(x86::esp, 0), asmjit::Imm(0));   // arg1 = SearchPath = NULL
-      a.mov(x86::dword_ptr(x86::esp, 4), asmjit::Imm(0));   // arg2 = DllCharacteristics = 0
-      a.call(x86::dword_ptr(x86::ebp, -0x18));  // stdcall cleans 16 bytes
-      a.mov(x86::ebx, x86::dword_ptr(x86::ebp, -0x14));  // req
-      a.mov(x86::esi, x86::dword_ptr(x86::ebx, 0x0C));   // status_slot
+      a.push(x86::eax);                                    // arg3 = &str (on stack at [esp+8] after arg2/arg1)
+      a.push(x86::eax);                                    // arg2 = &str (placeholder, zeroed below)
+      a.push(x86::eax);                                    // arg1 = &str (placeholder, zeroed below)
+      a.mov(x86::dword_ptr(x86::esp, 0), asmjit::Imm(0));  // arg1 = SearchPath = NULL
+      a.mov(x86::dword_ptr(x86::esp, 4), asmjit::Imm(0));  // arg2 = DllCharacteristics = 0
+      a.call(x86::dword_ptr(x86::ebp, -0x18));             // stdcall cleans 16 bytes
+      a.mov(x86::ebx, x86::dword_ptr(x86::ebp, -0x14));    // req
+      a.mov(x86::esi, x86::dword_ptr(x86::ebx, 0x0C));     // status_slot
       a.test(x86::esi, x86::esi);
       auto skip_status = a.new_label();
       a.je(skip_status);

@@ -51,9 +51,8 @@ namespace vein::codegen
 template <class Traits>
 struct ManualMapModule
 {
-  using requirements = depends_on<MmLoaderLockModule<Traits>, MmImportsModule<Traits>,
-                                  MmExceptionModule<Traits>, MmTlsModule<Traits>,
-                                  MmDllMainModule<Traits>, MmTlsCleanupModule<Traits>>;
+  using requirements = depends_on<MmLoaderLockModule<Traits>, MmImportsModule<Traits>, MmExceptionModule<Traits>,
+                                  MmTlsModule<Traits>, MmDllMainModule<Traits>, MmTlsCleanupModule<Traits>>;
   static constexpr auto symbol = Symbol("ManualMap");
 
   static auto emit(Compiler<Traits>& cc) -> asmjit::Label
@@ -67,12 +66,9 @@ struct ManualMapModule
     (void)cc.embed_data(k_symbol_manual_map_request, &zero_req, sizeof(zero_req));
 
     const auto stage_labels = std::array{
-        *cc.get_symbol(MmLoaderLockModule<Traits>::symbol),
-        *cc.get_symbol(MmImportsModule<Traits>::symbol),
-        *cc.get_symbol(MmExceptionModule<Traits>::symbol),
-        *cc.get_symbol(MmTlsModule<Traits>::symbol),
-        *cc.get_symbol(MmDllMainModule<Traits>::symbol),
-        *cc.get_symbol(MmTlsCleanupModule<Traits>::symbol),
+        *cc.get_symbol(MmLoaderLockModule<Traits>::symbol), *cc.get_symbol(MmImportsModule<Traits>::symbol),
+        *cc.get_symbol(MmExceptionModule<Traits>::symbol),  *cc.get_symbol(MmTlsModule<Traits>::symbol),
+        *cc.get_symbol(MmDllMainModule<Traits>::symbol),    *cc.get_symbol(MmTlsCleanupModule<Traits>::symbol),
     };
 
     auto label = a.new_label();

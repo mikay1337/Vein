@@ -17,21 +17,23 @@
 // from the image itself), so DllMain still sees the final protections.
 //
 // LoadLibraryX (PRD FR-6): the wide DLL path is written into a remote
-// buffer and the in-target LoadLibraryW resolver module (M2) is executed
-// with the path as its argument.
+// buffer and the in-target LoadLibraryExW resolver module is executed with
+// kernel32!LoadLibraryExW(path, NULL, options.load_flags). Its request block
+// (loader_types.hpp) lives in the stub data page.
 //
-// Loader variants (PRD FR-12, M7): LoadLibraryExW and LdrLoadDll share one
-// request block (loader_types.hpp) written into the stub data page; the
-// wide path + result/status slots live in host-owned remote allocations
+// Loader variant (PRD FR-12, M7): LdrLoadDll shares the same request block;
+// the wide path + result/status slots live in host-owned remote allocations
 // that outlive the stub page, mirroring the ManualMap result-slot
 // discipline.
 
 #include <Windows.h>
+#include <bcrypt.h>
 
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
+#include <format>
 #include <limits>
+#include <print>
 #include <string>
 #include <vector>
 
@@ -600,12 +602,19 @@ auto section_protect(std::uint32_t characteristics) -> std::uint32_t
   return PAGE_READWRITE;  // conservative: never EXECUTE_READWRITE for unknown
 }
 
-auto rounded_image_shift(std::uint32_t image_shift) -> std::uint64_t
+auto choose_image_shift() -> Result<std::uint64_t>
 {
-  if (image_shift == 0)
-    return 0;
+  ULONG random_value = 0;
+  const NTSTATUS status = ::BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&random_value), sizeof(random_value),
+                                            BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+  if (status < 0)
+    return Result<std::uint64_t>::err(Error{ErrorCode::InternalError,
+                                            "BCryptGenRandom failed while selecting ManualMap image shift",
+                                            static_cast<std::int32_t>(status), 0});
+
   constexpr std::uint64_t kAllocGranularity = 0x10000ull;
-  return (static_cast<std::uint64_t>(image_shift) + kAllocGranularity - 1) & ~(kAllocGranularity - 1);
+  constexpr ULONG kShiftSlots = 256;  // 64 KiB..16 MiB, inclusive
+  return Result<std::uint64_t>::ok((1ull + (random_value % kShiftSlots)) * kAllocGranularity);
 }
 
 // Tries to map the file image as a SEC_IMAGE section view into the target and
@@ -724,7 +733,7 @@ auto clean_data_directories(const Image& image, const RemoteMemory& mem, std::ui
   }
 
   const std::size_t span_size = static_cast<std::size_t>(span_end - span_begin);
-  if (auto pr = mem.protect(image_base + span_begin, span_size, PAGE_READWRITE); !pr)
+  if (auto pr = mem.protect(static_cast<std::uintptr_t>(image_base + span_begin), span_size, PAGE_READWRITE); !pr)
     return Result<void>::err(pr.error());
 
   static constexpr std::uint32_t kCleanDirs[] = {
@@ -754,7 +763,7 @@ auto clean_data_directories(const Image& image, const RemoteMemory& mem, std::ui
     }
   }
 
-  if (auto pr = mem.protect(image_base + span_begin, span_size, PAGE_READONLY); !pr)
+  if (auto pr = mem.protect(static_cast<std::uintptr_t>(image_base + span_begin), span_size, PAGE_READONLY); !pr)
   {
     if (write_result)
       return Result<void>::err(pr.error());
@@ -867,9 +876,8 @@ auto rollback_loader_tls_in_target(Process& process, const RemoteMemory& mem, re
     return Result<std::uint32_t>::err(ran.error());
   if (ran.value() != 1 || status != 0)
   {
-    char text[96]{};
-    std::snprintf(text, sizeof(text), "loader TLS rollback failed (nt 0x%08X)", status);
-    return Result<std::uint32_t>::err(ErrorCode::RemoteError, text);
+    return Result<std::uint32_t>::err(ErrorCode::RemoteError,
+                                      std::format("loader TLS rollback failed (nt 0x{:08X})", status));
   }
   return Result<std::uint32_t>::ok(status);
 }
@@ -895,9 +903,8 @@ auto unload_manual_map_in_target(Process& process, const RemoteMemory& mem, remo
     return Result<std::uint32_t>::err(r.error());
   if (ran.value() != 1 || status != 0)
   {
-    char text[96]{};
-    std::snprintf(text, sizeof(text), "import/exception unload failed (nt 0x%08X)", status);
-    return Result<std::uint32_t>::err(ErrorCode::RemoteError, text);
+    return Result<std::uint32_t>::err(ErrorCode::RemoteError,
+                                      std::format("import/exception unload failed (nt 0x{:08X})", status));
   }
   return Result<std::uint32_t>::ok(status);
 }
@@ -1055,22 +1062,46 @@ auto inject_load_library(Process& process, const Image& image, remote::Execution
   if (auto w = mem.write(remote_path, path.c_str(), path_bytes); !w)
     return Result<InjectionResult>::err(w.error());
 
+  VEIN_LOG_DEBUG("LoadLibraryX: kernel32!LoadLibraryExW load_flags=0x{:X}", options.load_flags);
   remote::RemoteExecutor executor(process);
   auto outcome = executor.execute_injection(
       method, process.arch(), options,
       [](auto& cc) {
         using Traits = typename std::decay_t<decltype(cc)>::TraitsType;
-        (void)cc.template emit_module<codegen::LoadLibraryModule<Traits>>();
+        (void)cc.template emit_module<codegen::LoadLibraryExModule<Traits>>();
       },
-      [&remote_path,
-       &path_bytes](const remote::RemoteExecutor::DeployInfo& info) -> Result<std::pair<std::uint64_t, std::uint64_t>> {
-        const std::uint64_t routine = info.symbol_address("LoadLibraryW");
-        if (routine == 0)
+      [&, remote_path, load_flags = options.load_flags](
+          const remote::RemoteExecutor::DeployInfo& info) -> Result<std::pair<std::uint64_t, std::uint64_t>> {
+        const std::uint64_t routine = info.symbol_address("LoadLibraryExW");
+        const std::uint64_t request_addr = info.symbol_address("LoaderRequest");
+        if (routine == 0 || request_addr == 0)
           return Result<std::pair<std::uint64_t, std::uint64_t>>::err(ErrorCode::InternalError,
-                                                                      "LoadLibraryW symbol not emitted");
-        return Result<std::pair<std::uint64_t, std::uint64_t>>::ok({routine, remote_path});
+                                                                      "LoadLibraryExW symbol not emitted");
+        auto write_request = [&](auto& req) -> bool {
+          using ReqPtr = typename std::decay_t<decltype(req)>::Ptr;
+          req.dwFlags = load_flags;
+          req.path_ptr = static_cast<ReqPtr>(remote_path);
+          req.status_slot = ReqPtr{0};
+          req.result_slot = ReqPtr{0};
+          return mem.write(static_cast<std::uintptr_t>(request_addr), &req, sizeof(req)).success();
+        };
+        bool ok = false;
+        if (process.arch() == Arch::X64)
+        {
+          codegen::LoaderRequest<codegen::TraitsX64> req{};
+          ok = write_request(req);
+        }
+        else
+        {
+          codegen::LoaderRequest<codegen::TraitsX86> req{};
+          ok = write_request(req);
+        }
+        if (!ok)
+          return Result<std::pair<std::uint64_t, std::uint64_t>>::err(ErrorCode::RemoteError,
+                                                                      "LoaderRequest write failed");
+        return Result<std::pair<std::uint64_t, std::uint64_t>>::ok({routine, request_addr});
       },
-      "LoadLibraryW");
+      "LoadLibraryExW");
   if (!outcome)
   {
     // On timeout the remote thread may still read the path buffer; leak it
@@ -1090,7 +1121,17 @@ auto inject_load_library(Process& process, const Image& image, remote::Execution
   result.timed_out = outcome.value().timed_out;
   result.remote_alloc_base = remote_path;
   result.remote_alloc_size = path_bytes;
-  guard.armed = false;  // path buffer freed below explicitly (keep base for reporting? freed now)
+  guard.armed = false;  // path buffer freed below explicitly
+  if (result.image_base_or_module == 0)
+  {
+    Error e{};
+    e.code = ErrorCode::RemoteError;
+    e.message = "LoadLibraryExW returned NULL";
+    e.win32_error = result.win32_error;
+    VEIN_LOG_ERROR("LoadLibraryExW returned NULL (win32_error={})", e.win32_error);
+    (void)mem.free(remote_path);
+    return Result<InjectionResult>::err(e);
+  }
   (void)mem.free(remote_path);
   VEIN_LOG("LoadLibraryX complete: module={} win32_error={}", result.image_base_or_module, result.win32_error);
   return Result<InjectionResult>::ok(result);
@@ -1099,13 +1140,13 @@ auto inject_load_library(Process& process, const Image& image, remote::Execution
 }  // namespace detail
 
 // ---------------------------------------------------------------------------
-// Loader variants (detail::inject_loader, FR-12/M7)
+// Loader variant: LdrLoadDll (detail::inject_ldr_load_dll, FR-12/M7)
 // ---------------------------------------------------------------------------
 namespace detail
 {
 
-auto inject_loader(Process& process, const Image& image, LoaderKind kind, remote::ExecutionMethod method,
-                   const Options& options) -> Result<InjectionResult>
+auto inject_ldr_load_dll(Process& process, const Image& image, remote::ExecutionMethod method, const Options& options)
+    -> Result<InjectionResult>
 {
   if (!image.is_dll())
     return Result<InjectionResult>::err(ErrorCode::InvalidImage, "image is not a DLL");
@@ -1138,8 +1179,7 @@ auto inject_loader(Process& process, const Image& image, LoaderKind kind, remote
   if (auto w = mem.write(remote_path, path.c_str(), path_bytes); !w)
     return Result<InjectionResult>::err(w.error());
 
-  // Host-owned slots (outlive the stub page). LdrLoadDll only; allocated
-  // unconditionally so the request layout is uniform.
+  // Host-owned slots (outlive the stub page) for the LdrLoadDll status/base.
   auto alloc_slots = mem.requires_low_addresses() ? mem.allocate_low(2 * sizeof(std::uint64_t), PAGE_READWRITE)
                                                   : mem.allocate(0, 2 * sizeof(std::uint64_t), PAGE_READWRITE);
   if (!alloc_slots)
@@ -1154,27 +1194,21 @@ auto inject_loader(Process& process, const Image& image, LoaderKind kind, remote
       return Result<InjectionResult>::err(w.error());
   }
 
-  const bool is_ldr = kind == LoaderKind::LdrLoadDll;
-  VEIN_LOG_DEBUG("loader inject: kind={} path_bytes={} load_flags=0x{:X}", is_ldr ? "LdrLoadDll" : "LoadLibraryExW",
-                 path_bytes, options.load_flags);
-  // For LdrLoadDll the request's dwFlags field carries the wide length
-  // (WCHAR count, excl. NUL); for LoadLibraryExW it carries load_flags.
-  const std::uint32_t req_flags = is_ldr ? static_cast<std::uint32_t>(path.size()) : options.load_flags;
+  VEIN_LOG_DEBUG("loader inject: kind=LdrLoadDll path_bytes={}", path_bytes);
+  // The request's dwFlags field carries the wide length (WCHAR count, excl.
+  // NUL) for LdrLoadDll.
+  const std::uint32_t req_flags = static_cast<std::uint32_t>(path.size());
 
   remote::RemoteExecutor executor(process);
   auto outcome = executor.execute_injection(
       method, process.arch(), options,
-      [is_ldr](auto& cc) {
+      [](auto& cc) {
         using Traits = typename std::decay_t<decltype(cc)>::TraitsType;
-        if (is_ldr)
-          (void)cc.template emit_module<codegen::LdrLoadDllModule<Traits>>();
-        else
-          (void)cc.template emit_module<codegen::LoadLibraryExModule<Traits>>();
+        (void)cc.template emit_module<codegen::LdrLoadDllModule<Traits>>();
       },
-      [&, req_flags, status_slot, result_slot,
-       is_ldr](const remote::RemoteExecutor::DeployInfo& info) -> Result<std::pair<std::uint64_t, std::uint64_t>> {
-        const char* sym = is_ldr ? "LdrLoadDll" : "LoadLibraryExW";
-        const std::uint64_t routine = info.symbol_address(sym);
+      [&, req_flags, status_slot,
+       result_slot](const remote::RemoteExecutor::DeployInfo& info) -> Result<std::pair<std::uint64_t, std::uint64_t>> {
+        const std::uint64_t routine = info.symbol_address("LdrLoadDll");
         const std::uint64_t request_addr = info.symbol_address("LoaderRequest");
         if (routine == 0 || request_addr == 0)
           return Result<std::pair<std::uint64_t, std::uint64_t>>::err(ErrorCode::InternalError,
@@ -1183,8 +1217,8 @@ auto inject_loader(Process& process, const Image& image, LoaderKind kind, remote
           using ReqPtr = typename std::decay_t<decltype(req)>::Ptr;
           req.dwFlags = req_flags;
           req.path_ptr = static_cast<ReqPtr>(remote_path);
-          req.status_slot = is_ldr ? static_cast<ReqPtr>(status_slot) : ReqPtr{0};
-          req.result_slot = is_ldr ? static_cast<ReqPtr>(result_slot) : ReqPtr{0};
+          req.status_slot = static_cast<ReqPtr>(status_slot);
+          req.result_slot = static_cast<ReqPtr>(result_slot);
           return true;
         };
         bool ok = false;
@@ -1207,7 +1241,7 @@ auto inject_loader(Process& process, const Image& image, LoaderKind kind, remote
                                                                       "LoaderRequest write failed");
         return Result<std::pair<std::uint64_t, std::uint64_t>>::ok({routine, request_addr});
       },
-      is_ldr ? "LdrLoadDll" : "LoadLibraryExW");
+      "LdrLoadDll");
   if (!outcome)
   {
     // On timeout the remote thread may still reference the path/slots; leak
@@ -1227,28 +1261,6 @@ auto inject_loader(Process& process, const Image& image, LoaderKind kind, remote
   result.timed_out = outcome.value().timed_out;
   result.remote_alloc_base = remote_path;
   result.remote_alloc_size = path_bytes;
-
-  if (!is_ldr)
-  {
-    result.image_base_or_module = outcome.value().result;
-    result.module_result = static_cast<std::int64_t>(outcome.value().result);
-    result.win32_error = outcome.value().win32_error;
-    if (outcome.value().result == 0)
-    {
-      Error e{};
-      e.code = ErrorCode::RemoteError;
-      e.message = "LoadLibraryExW returned NULL";
-      e.win32_error = outcome.value().win32_error;
-      VEIN_LOG_ERROR("LoadLibraryExW returned NULL (win32_error={})", e.win32_error);
-      return Result<InjectionResult>::err(e);
-    }
-    path_guard.armed = false;
-    (void)mem.free(remote_path);
-    slots_guard.armed = false;
-    (void)mem.free(slots_base);
-    VEIN_LOG("LoadLibraryExW complete: module={}", result.image_base_or_module);
-    return Result<InjectionResult>::ok(result);
-  }
 
   // LdrLoadDll: success is NTSTATUS == 0; base comes from result_slot.
   std::int32_t nt_status = 0;
@@ -1302,9 +1314,17 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   if (size_of_image > (64ull << 20))
     return Result<InjectionResult>::err(ErrorCode::InvalidImage, "SizeOfImage too large");
 
-  const std::uint64_t shift = opted(ManualMapOptions::ShiftModuleBase) ? rounded_image_shift(options.image_shift) : 0;
+  std::uint64_t shift = 0;
+  if (opted(ManualMapOptions::ShiftModuleBase))
+  {
+    auto selected_shift = choose_image_shift();
+    if (!selected_shift)
+      return Result<InjectionResult>::err(selected_shift.error());
+    shift = selected_shift.value();
+  }
   if (shift > std::numeric_limits<std::uint64_t>::max() - size_of_image)
-    return Result<InjectionResult>::err(ErrorCode::InvalidArgument, "image_shift + SizeOfImage overflows");
+    return Result<InjectionResult>::err(ErrorCode::InvalidArgument,
+                                        "Vein-selected image shift + SizeOfImage overflows");
   // Page-rounded image span: the embedded loader metadata tail is placed after
   // it, so the tail always starts on a fresh page.
   const std::uint64_t image_span = align_up64(size_of_image, 0x1000);
@@ -1323,6 +1343,18 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   const bool run_dllmain = !opted(ManualMapOptions::NoRunDllMain);
   const bool set_page_protections = !opted(ManualMapOptions::NoSetPageProtections);
   const bool clean_dirs = opted(ManualMapOptions::CleanDataDir);
+  // Caller-owned tracking metadata is placed in a page-aligned tail of the
+  // private image allocation. A SEC_IMAGE view cannot be extended, so a
+  // non-zero reservation always forces the allocate+copy path.
+  std::uint64_t metadata_tail_size = 0;
+  if (options.manual_map_metadata_bytes != 0)
+  {
+    if (options.manual_map_metadata_bytes > std::numeric_limits<std::uint64_t>::max() - 0xFFFull)
+      return Result<InjectionResult>::err(ErrorCode::InvalidArgument, "ManualMap metadata reservation overflows");
+    metadata_tail_size = align_up64(static_cast<std::uint64_t>(options.manual_map_metadata_bytes), 0x1000);
+    if (metadata_tail_size > (64ull << 20))
+      return Result<InjectionResult>::err(ErrorCode::InvalidArgument, "ManualMap metadata reservation is too large");
+  }
 
   // M9.6 loader-owned TLS: probe the target ntdll exact-build gate up front
   // (it does not depend on the image allocation) so a PrivateAllocation can
@@ -1364,8 +1396,9 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
 
   // Section mapping default for file-backed images with no shift: map a
   // SEC_IMAGE view into the target. Any failure falls back to allocate+copy.
-  // `ManualMapOptions::MapFromMemory` forces the allocate+copy path instead.
-  const bool allow_section_view = !opted(ManualMapOptions::MapFromMemory);
+  // `ManualMapOptions::MapFromMemory` forces the allocate+copy path instead;
+  // a metadata tail reservation also requires the private allocation.
+  const bool allow_section_view = !opted(ManualMapOptions::MapFromMemory) && metadata_tail_size == 0;
   if (shift == 0 && allow_section_view)
   {
     std::uintptr_t view_base = 0;
@@ -1388,6 +1421,13 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
         return Result<InjectionResult>::err(ErrorCode::InvalidArgument, "image allocation + loader metadata overflows");
       alloc_size += loader_layout.size;
     }
+    if (metadata_tail_size != 0)
+    {
+      if (alloc_size > std::numeric_limits<std::uint64_t>::max() - metadata_tail_size)
+        return Result<InjectionResult>::err(ErrorCode::InvalidArgument,
+                                            "image allocation + tracking metadata overflows");
+      alloc_size += metadata_tail_size;
+    }
     total_size = alloc_size;
     // RWX for staging: in-target TLS callbacks and DllMain execute from the
     // mapped image before the host flips sections to their loader protections
@@ -1409,7 +1449,9 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
 
   // SectionView keeps its metadata in a separate allocation; the private path
   // uses the tail reserved above. Both share the same block layout so the stub
-  // treats them identically.
+  // treats them identically. Caller-owned tracking metadata sits after the
+  // embedded loader aux tail, in the same private allocation.
+  std::uintptr_t metadata_base = 0;
   if (want_loader_aux && alloc_kind == RemoteAllocKind::PrivateAllocation)
   {
     loader_aux_base = alloc_base + static_cast<std::uintptr_t>(shift) + static_cast<std::uintptr_t>(image_span);
@@ -1423,6 +1465,12 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
                    : mem.allocate(0, static_cast<std::size_t>(loader_layout.size), PAGE_READWRITE);
     if (aux)
       loader_aux_base = aux.value();
+  }
+  if (metadata_tail_size != 0 && alloc_kind == RemoteAllocKind::PrivateAllocation)
+  {
+    const std::uint64_t embedded_aux_size = want_loader_aux ? loader_layout.size : 0;
+    metadata_base = alloc_base + static_cast<std::uintptr_t>(shift) + static_cast<std::uintptr_t>(image_span) +
+                    static_cast<std::uintptr_t>(embedded_aux_size);
   }
 
   // Stub-visible state slot: inside the metadata block for both placements.
@@ -1541,14 +1589,16 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
                                                  : mem.allocate(0, sizeof(std::uint64_t), PAGE_READWRITE);
   if (!slot_alloc)
     return fail(slot_alloc.error(), MapStage::DllMain);
+  // M9 audit follow-up (#2): the result slot and the unload block are owned by
+  // these guards until a successful return transfers them; every error path
+  // (including early returns after the unload block is allocated) frees them.
+  ScopedRemoteAllocation result_slot_guard(mem);
+  result_slot_guard.adopt(slot_alloc.value());
   const std::uintptr_t result_slot = slot_alloc.value();
   {
     std::uint64_t zero{};
     if (auto w = mem.write(result_slot, &zero, sizeof(zero)); !w)
-    {
-      (void)mem.free(result_slot);
       return fail(w.error(), MapStage::DllMain);
-    }
   }
 
   // M9 C4: host-owned unload bookkeeping (ManualMapUnloadState). The stub
@@ -1558,10 +1608,9 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   auto unload_alloc = mem.requires_low_addresses() ? mem.allocate_low(kUnloadBlockSize, PAGE_READWRITE)
                                                    : mem.allocate(0, kUnloadBlockSize, PAGE_READWRITE);
   if (!unload_alloc)
-  {
-    (void)mem.free(result_slot);
     return fail(unload_alloc.error(), MapStage::Imports);
-  }
+  ScopedRemoteAllocation unload_guard(mem);
+  unload_guard.adopt(unload_alloc.value());
   std::uintptr_t unload_block = unload_alloc.value();
 
   // M9.6 loader-owned TLS: exact-build gate + dummy LDR_DATA_TABLE_ENTRY.
@@ -1587,10 +1636,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     std::uint8_t probe{};
     const std::uintptr_t probe_addr = image_base + image.entry_point_rva();
     if (auto r = mem.read(probe_addr, &probe, 1); !r)
-    {
-      (void)mem.free(result_slot);
       return fail(r.error(), MapStage::Map);
-    }
   }
 
   remote::RemoteExecutor executor(process);
@@ -1745,23 +1791,20 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     return true;
   };
 
-  auto free_unload_block = [&]() {
-    if (unload_block == 0)
-      return;
-    (void)mem.free(unload_block);
-    unload_block = 0;
-  };
-
   // Releases everything the stub left behind after a failure: imports and the
   // exception table first (they point into the image), then the loader TLS
   // node, then the image itself. If any rollback fails the image is kept
-  // (leaked) because freeing it would leave target references dangling.
+  // (leaked) because freeing it would leave target references dangling. The
+  // unload block is always owned by `unload_guard` here: the guard frees it on
+  // every error return, so a failed rollback cannot leak it.
   auto rollback_after_stub = [&](Error& e) {
     const bool had_unload =
         unload_block != 0 && (unload_head().import_count != 0 || unload_head().exception_added != 0);
     const bool had_tls = loader_tls_owned;
     const bool unloaded = run_unload();
     const bool tls_released = rollback_loader_tls();
+    unload_guard.reset();
+    unload_block = 0;
     if (!unloaded || !tls_released)
     {
       e.message += " (rollback incomplete; image intentionally leaked)";
@@ -1771,7 +1814,6 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
       e.message += " (imports and exception table rolled back)";
     if (had_tls)
       e.message += " (loader-owned TLS node rolled back)";
-    free_unload_block();
     release_dummy_page();
     release_alloc();
   };
@@ -1798,12 +1840,17 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     // never freed here (rollback is deferred - P0-1 in docs/M9.md).
     if (e.code != ErrorCode::Timeout)
     {
-      (void)mem.free(result_slot);
       rollback_after_stub(e);
     }
-    else if (loader_tls_owned)
+    else
     {
-      e.message += " (loader-owned TLS adopted; image intentionally leaked)";
+      // The executing stub may still reference the slot / unload block: leak
+      // both rather than freeing memory the target could still touch.
+      result_slot_guard.abandon();
+      unload_guard.abandon();
+      unload_block = 0;
+      if (loader_tls_owned)
+        e.message += " (loader-owned TLS adopted; image intentionally leaked)";
     }
     return Result<InjectionResult>::err(e);
   }
@@ -1831,7 +1878,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     if (auto r = mem.read(result_slot, &slot_value, sizeof(slot_value)); r)
       dllmain_result_value = slot_value;
   }
-  (void)mem.free(result_slot);
+  result_slot_guard.reset();
   // The stub nulled the loader TLS node's ModuleEntry, so the dummy entry is
   // no longer referenced by the loader: release a separate aux allocation now
   // (an embedded tail is locked down by the Protect stage below). When
@@ -1863,7 +1910,7 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
       const std::uint64_t end = align_up64(static_cast<std::uint64_t>(sec.virtual_address) + span, page);
       if (end <= start)
         continue;
-      const std::uintptr_t addr = image_base + start;
+      const std::uintptr_t addr = static_cast<std::uintptr_t>(image_base + start);
       const std::size_t size = static_cast<std::size_t>(end - start);
       if (auto pr = mem.protect(addr, size, section_protect(sec.characteristics)); !pr)
         return fail_after_stub(pr.error(), MapStage::Protect);
@@ -1895,6 +1942,13 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     if (loader_aux_embedded && loader_aux_base != 0)
     {
       if (auto pr = mem.protect(loader_aux_base, static_cast<std::size_t>(loader_aux_size), PAGE_READWRITE); !pr)
+        return fail_after_stub(pr.error(), MapStage::Protect);
+    }
+    // Tracking metadata stays writable for the caller (and later unload
+    // progress updates) but never executable.
+    if (metadata_base != 0 && metadata_tail_size != 0)
+    {
+      if (auto pr = mem.protect(metadata_base, static_cast<std::size_t>(metadata_tail_size), PAGE_READWRITE); !pr)
         return fail_after_stub(pr.error(), MapStage::Protect);
     }
   }
@@ -1961,8 +2015,12 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
       result.remote_loader_aux_size = static_cast<std::size_t>(loader_aux_size);
     }
     // M9 C4: release_image uses this block to unload the imports/exception
-    // table before unmapping the image.
-    result.import_rollback_block = unload_block;
+    // table before unmapping the image. Ownership moves from the scope guard
+    // to the returned result.
+    result.import_rollback_block = unload_guard.release();
+    unload_block = 0;
+    result.metadata_base = metadata_base;
+    result.metadata_size = static_cast<std::size_t>(metadata_tail_size);
     result = apply_cleanup_outcome(std::move(result), cleanup_result);
     result.module_result = static_cast<std::int64_t>(dllmain_result_value);
     VEIN_LOG("ManualMap complete: stage={} loader_tls_owned={} base=0x{:X}", map_stage_name(result.stage),
@@ -1999,19 +2057,26 @@ auto apply_cleanup_outcome(InjectionResult result, const Result<void>& cleanup) 
 // Each step refuses to continue when it cannot verify its target-side state:
 // freeing the image while it is still registered would leave the target
 // pointing at freed memory.
-auto release_manual_map_image(Process& process, const InjectionResult& result) -> Result<void>
+auto release_manual_map_image(Process& process, InjectionResult& result) -> Result<void>
 {
+  // Idempotent retry contract (M9 audit follow-up #1): every completed step is
+  // recorded on `result`, so a retry after a partial failure resumes at the
+  // failed step and never touches a remote allocation that was already freed.
+  if (result.released)
+    return Result<void>::ok();
+
   // Validate every gate up front: a refused release must leave the target
   // (and this result) untouched, so a later call can still do the work.
-  if (result.loader_tls_owned && (result.loader_tls_entry == 0 || result.loader_release_tls == 0 ||
-                                  result.loader_ntdll_base == 0 || result.loader_ntdll_size == 0))
+  if (!result.loader_tls_unlinked && result.loader_tls_owned &&
+      (result.loader_tls_entry == 0 || result.loader_release_tls == 0 || result.loader_ntdll_base == 0 ||
+       result.loader_ntdll_size == 0))
     return Result<void>::err(ErrorCode::Unsupported, "loader-owned TLS: rollback gate not published for this result");
 
   RemoteMemory mem(process);
   Options options{};
   options.timeout = std::chrono::milliseconds(10000);
 
-  if (result.import_rollback_block != 0)
+  if (!result.import_block_freed && result.import_rollback_block != 0)
   {
     // Only run the unload stub when the block still reports work; a block with
     // nothing recorded is just freed.
@@ -2031,9 +2096,10 @@ auto release_manual_map_image(Process& process, const InjectionResult& result) -
     }
     if (auto f = mem.free(result.import_rollback_block); !f)
       return Result<void>::err(f.error());
+    result.import_block_freed = true;
   }
 
-  if (result.loader_tls_owned)
+  if (!result.loader_tls_unlinked && result.loader_tls_owned)
   {
     const auto status = process.arch() == Arch::X64
                             ? rollback_loader_tls_in_target<codegen::TraitsX64>(
@@ -2046,17 +2112,27 @@ auto release_manual_map_image(Process& process, const InjectionResult& result) -
                                   result.loader_ntdll_base, result.loader_ntdll_size);
     if (!status)
       return Result<void>::err(status.error());
-    // Node unlinked: the dummy entry is no longer referenced by the loader.
-    if (result.loader_aux_separate && result.remote_loader_aux_base != 0)
-    {
-      if (auto f = mem.free(result.remote_loader_aux_base); !f)
-        return Result<void>::err(f.error());
-    }
+    result.loader_tls_unlinked = true;
   }
 
-  if (result.remote_alloc_kind == RemoteAllocKind::SectionView)
-    return mem.unmap_view(result.remote_alloc_base);
-  return mem.free(result.remote_alloc_base);
+  // Node unlinked: the dummy entry is no longer referenced by the loader.
+  if (!result.loader_aux_freed && result.loader_tls_owned && result.loader_aux_separate &&
+      result.remote_loader_aux_base != 0)
+  {
+    if (auto f = mem.free(result.remote_loader_aux_base); !f)
+      return Result<void>::err(f.error());
+    result.loader_aux_freed = true;
+  }
+
+  const auto unmap = [&]() -> Result<void> {
+    if (result.remote_alloc_kind == RemoteAllocKind::SectionView)
+      return mem.unmap_view(result.remote_alloc_base);
+    return mem.free(result.remote_alloc_base);
+  }();
+  if (!unmap)
+    return unmap;
+  result.released = true;
+  return Result<void>::ok();
 }
 
 }  // namespace detail

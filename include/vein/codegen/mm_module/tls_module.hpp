@@ -56,12 +56,10 @@ struct MmTlsModule
 
     const auto kernel_wide = to_wide("kernel32.dll");
     auto l_kernel_wide = cc.embed_data(kernel_wide.data(), kernel_wide.size() * sizeof(wchar_t));
-    auto l_getheap_name = cc.embed_data(mm::cstr_bytes("GetProcessHeap").data(),
-                                        mm::cstr_bytes("GetProcessHeap").size());
-    auto l_heapalloc_name = cc.embed_data(mm::cstr_bytes("HeapAlloc").data(),
-                                          mm::cstr_bytes("HeapAlloc").size());
-    auto l_heapfree_name = cc.embed_data(mm::cstr_bytes("HeapFree").data(),
-                                         mm::cstr_bytes("HeapFree").size());
+    auto l_getheap_name =
+        cc.embed_data(mm::cstr_bytes("GetProcessHeap").data(), mm::cstr_bytes("GetProcessHeap").size());
+    auto l_heapalloc_name = cc.embed_data(mm::cstr_bytes("HeapAlloc").data(), mm::cstr_bytes("HeapAlloc").size());
+    auto l_heapfree_name = cc.embed_data(mm::cstr_bytes("HeapFree").data(), mm::cstr_bytes("HeapFree").size());
 
     if constexpr (Traits::is_x64)
     {
@@ -126,8 +124,7 @@ struct MmTlsModule
       a.je(loader_fail);
       a.cmp(x86::rbx, x86::r15);
       a.je(loader_fail);
-      a.cmp(x86::qword_ptr(x86::rbx, static_cast<std::int32_t>(Traits::tls_entry_module_offset)),
-            x86::r13);
+      a.cmp(x86::qword_ptr(x86::rbx, static_cast<std::int32_t>(Traits::tls_entry_module_offset)), x86::r13);
       a.je(tls_found);
       a.mov(x86::rbx, x86::ptr(x86::rbx));  // Flink
       a.jmp(tls_walk);
@@ -144,8 +141,7 @@ struct MmTlsModule
       a.cmp(x86::qword_ptr(x86::rax, static_cast<std::int32_t>(Req::loader_release_gate)), asmjit::Imm(0));
       auto keep_entry = a.new_label();
       a.jne(keep_entry);
-      a.mov(x86::qword_ptr(x86::rbx, static_cast<std::int32_t>(Traits::tls_entry_module_offset)),
-            asmjit::Imm(0));
+      a.mov(x86::qword_ptr(x86::rbx, static_cast<std::int32_t>(Traits::tls_entry_module_offset)), asmjit::Imm(0));
       a.bind(keep_entry);
       auto tls_state_done = a.new_label();
       // Tell the host the image must stay resident.
@@ -198,7 +194,7 @@ struct MmTlsModule
       a.mov(x86::qword_ptr(x86::rbp, -0x1B0), x86::rax);  // templ size
       a.mov(x86::eax, x86::dword_ptr(x86::r13, 0x20));
       a.add(x86::rax, x86::qword_ptr(x86::rbp, -0x1B0));
-      a.mov(x86::qword_ptr(x86::rbp, -0x1B8), x86::rax);  // total
+      a.mov(x86::qword_ptr(x86::rbp, -0x1B8), x86::rax);       // total
       a.mov(x86::qword_ptr(x86::rbp, -0x90), asmjit::Imm(0));  // block = 0
 
       auto have_block = a.new_label();
@@ -392,8 +388,7 @@ struct MmTlsModule
       a.cmp(x86::ebx, x86::edx);
       a.je(loader_fail);
       a.mov(x86::edi, x86::dword_ptr(x86::ebp, -0x120));
-      a.cmp(x86::dword_ptr(x86::ebx, static_cast<std::int32_t>(Traits::tls_entry_module_offset)),
-            x86::edi);
+      a.cmp(x86::dword_ptr(x86::ebx, static_cast<std::int32_t>(Traits::tls_entry_module_offset)), x86::edi);
       a.je(tls_found);
       a.mov(x86::ebx, x86::dword_ptr(x86::ebx));  // Flink
       a.jmp(tls_walk);
@@ -406,8 +401,7 @@ struct MmTlsModule
       a.cmp(x86::dword_ptr(x86::eax, static_cast<std::int32_t>(Req::loader_release_gate)), asmjit::Imm(0));
       auto keep_entry = a.new_label();
       a.jne(keep_entry);
-      a.mov(x86::dword_ptr(x86::ebx, static_cast<std::int32_t>(Traits::tls_entry_module_offset)),
-            asmjit::Imm(0));
+      a.mov(x86::dword_ptr(x86::ebx, static_cast<std::int32_t>(Traits::tls_entry_module_offset)), asmjit::Imm(0));
       a.bind(keep_entry);
       auto tls_state_done = a.new_label();
       a.mov(x86::eax, x86::dword_ptr(x86::ebp, kReq));
@@ -435,8 +429,8 @@ struct MmTlsModule
       a.je(ld_cb_done);
       a.mov(x86::eax, x86::dword_ptr(x86::ebp, kReq));
       a.mov(x86::ecx, x86::dword_ptr(x86::eax, static_cast<std::int32_t>(Req::image_base)));  // base
-      a.mov(x86::edi, asmjit::Imm(1));  // reason
-      a.xor_(x86::edx, x86::edx);       // reserved
+      a.mov(x86::edi, asmjit::Imm(1));                                                        // reason
+      a.xor_(x86::edx, x86::edx);                                                             // reserved
       frame.call3(x86::esi, x86::ecx, x86::edi, x86::edx);
       a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x30));
       a.add(x86::eax, asmjit::Imm(4));
@@ -462,7 +456,7 @@ struct MmTlsModule
       a.mov(x86::dword_ptr(x86::ebp, -0x6C), x86::eax);  // templ
       a.mov(x86::eax, x86::dword_ptr(x86::edi, 0x10));
       a.add(x86::eax, x86::dword_ptr(x86::ebp, -0x6C));
-      a.mov(x86::dword_ptr(x86::ebp, -0x68), x86::eax);  // total
+      a.mov(x86::dword_ptr(x86::ebp, -0x68), x86::eax);        // total
       a.mov(x86::dword_ptr(x86::ebp, -0x38), asmjit::Imm(0));  // block
 
       auto have_block = a.new_label();
@@ -475,7 +469,7 @@ struct MmTlsModule
       a.test(x86::eax, x86::eax);
       a.je(tls_fail);
       a.mov(x86::esi, x86::eax);
-      a.call(x86::esi);  // 0 args
+      a.call(x86::esi);                                  // 0 args
       a.mov(x86::dword_ptr(x86::ebp, -0x2C), x86::eax);  // heap
       frame.resolve_export(l_kernel_wide, l_heapalloc_name);
       a.test(x86::eax, x86::eax);
@@ -545,8 +539,8 @@ struct MmTlsModule
       a.mov(x86::esi, x86::eax);
       a.mov(x86::eax, x86::dword_ptr(x86::ebp, kReq));
       a.mov(x86::ecx, x86::dword_ptr(x86::eax, static_cast<std::int32_t>(Req::image_base)));  // base
-      a.mov(x86::edx, asmjit::Imm(0));  // reserved
-      a.mov(x86::edi, asmjit::Imm(1));  // reason
+      a.mov(x86::edx, asmjit::Imm(0));                                                        // reserved
+      a.mov(x86::edi, asmjit::Imm(1));                                                        // reason
       frame.call3(x86::esi, x86::ecx, x86::edi, x86::edx);
       a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x30));
       a.add(x86::eax, asmjit::Imm(4));

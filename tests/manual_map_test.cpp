@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <format>
+#include <print>
 #include <string>
 #include <vector>
 
@@ -37,6 +38,48 @@ namespace
 
 int g_failures = 0;
 
+// Test-only migration adapter: production exposes only InjectionParam and
+// InjectionBuilder. These overloads keep older integration cases concise
+// while routing them through the aggregate API.
+auto inject_test(vein::Process& process, const vein::Image& image, vein::InjectionType method,
+                 vein::ExecutionType executor, const vein::Options& options = {}) -> vein::Result<vein::InjectionResult>
+{
+  vein::InjectionParam param{
+      .process = &process,
+      .image = image,
+      .method = method,
+      .execution_type = executor,
+      .timeout = options.timeout,
+      .user_data = options.user_data,
+      .options = options.options,
+      .load_flags = options.load_flags,
+      .log = options.log,
+      .log_context = options.log_context,
+      .dllmain_reserved = options.dllmain_reserved,
+      .flags = options.flags,
+  };
+  return vein::inject(param);
+}
+
+auto inject_test(std::uint32_t pid, const vein::Image& image, vein::InjectionType method, vein::ExecutionType executor,
+                 const vein::Options& options = {}) -> vein::Result<vein::InjectionResult>
+{
+  vein::InjectionParam param{
+      .pid = pid,
+      .image = image,
+      .method = method,
+      .execution_type = executor,
+      .timeout = options.timeout,
+      .user_data = options.user_data,
+      .options = options.options,
+      .load_flags = options.load_flags,
+      .log = options.log,
+      .log_context = options.log_context,
+      .dllmain_reserved = options.dllmain_reserved,
+      .flags = options.flags,
+  };
+  return vein::inject(param);
+}
 // Loader-owned TLS thread probe: a thread created after injection must get
 // the mapped image's TLS template through the target loader.
 struct TlsThreadProbe
@@ -70,11 +113,11 @@ void check(bool cond, const char* what)
 {
   if (cond)
   {
-    std::printf("  [ok] %s\n", what);
+    std::println("  [ok] {}", what);
   }
   else
   {
-    std::printf("  [FAIL] %s\n", what);
+    std::println("  [FAIL] {}", what);
     ++g_failures;
   }
   std::fflush(stdout);
@@ -213,29 +256,28 @@ auto resolve_export_rva(const vein::Image& image, const char* name) -> std::uint
 
 void test_load_library_x(vein::Process& self)
 {
-  std::printf("[loadlibraryx] same-arch self-injection\n");
+  std::println("[loadlibraryx] same-arch self-injection");
   std::fflush(stdout);
   const auto path = exe_dir() / "vein_fixture_native.dll";
-  std::printf("    path=%ls exists=%d\n", path.c_str(), (int)std::filesystem::exists(path));
+  std::println("    path={} exists={}", path.string(), static_cast<int>(std::filesystem::exists(path)));
   std::fflush(stdout);
   auto img = vein::Image::load_file(path);
   check(img.success(), "fixture image loads");
-  std::printf("    loaded ok=%d\n", (int)img.success());
+  std::println("    loaded ok={}", static_cast<int>(img.success()));
   std::fflush(stdout);
   if (!img)
     return;
-  std::printf("    calling inject(LoadLibraryX)...\n");
+  std::println("    calling inject(LoadLibraryX)...");
   std::fflush(stdout);
-  auto res = vein::inject(self, img.value(), vein::InjectionType::LoadLibraryX,
-                          vein::ExecutionType::NtCreateThreadEx);
-  std::printf("    inject returned ok=%d\n", (int)res.success());
+  auto res = inject_test(self, img.value(), vein::InjectionType::LoadLibraryX, vein::ExecutionType::NtCreateThreadEx);
+  std::println("    inject returned ok={}", static_cast<int>(res.success()));
   std::fflush(stdout);
   check(res.success(), "LoadLibraryX inject succeeds");
   if (!res)
   {
     if (res.error().message.size() > 0)
-      std::printf("    error: %s (code %u stage %u)\n", res.error().message.c_str(),
-                  static_cast<unsigned>(res.error().code), static_cast<unsigned>(res.error().stage));
+      std::println("    error: {} (code {} stage {})", res.error().message, static_cast<unsigned>(res.error().code),
+                   static_cast<unsigned>(res.error().stage));
     return;
   }
   check(res.value().image_base_or_module != 0, "LoadLibraryX returned non-null module");
@@ -244,48 +286,40 @@ void test_load_library_x(vein::Process& self)
   check(fn != nullptr, "GetProcAddress(magic_value) resolves");
   if (fn != nullptr)
     check(fn() == 0x4D414749u, "magic_value() == 0x4D414749");
+
+  // LoadLibraryX calls kernel32!LoadLibraryExW with Options::load_flags.
+  {
+    vein::Options opts{};
+    opts.load_flags = static_cast<std::uint32_t>(vein::LoadLibraryFlag::SearchApplicationDir);
+    auto flagged =
+        inject_test(self, img.value(), vein::InjectionType::LoadLibraryX, vein::ExecutionType::NtCreateThreadEx, opts);
+    check(flagged.success() && flagged.value().image_base_or_module != 0,
+          "LoadLibraryX(SEARCH_APPLICATION_DIR) succeeds through LoadLibraryExW");
+  }
+
+  // Unknown load_flags bits are rejected before any target access.
+  {
+    vein::Options opts{};
+    opts.load_flags = 0x00010000u;  // not a LOAD_LIBRARY_* bit
+    auto rejected =
+        inject_test(self, img.value(), vein::InjectionType::LoadLibraryX, vein::ExecutionType::NtCreateThreadEx, opts);
+    check(!rejected.success() && rejected.error().code == vein::ErrorCode::InvalidArgument,
+          "unknown load_flags rejected with InvalidArgument");
+  }
 }
 
 void test_loader_variants(vein::Process& self)
 {
-  std::printf("[loader] LoadLibraryExW + LdrLoadDll (M7)\n");
+  std::println("[loader] LdrLoadDll + gated internal variants (M7)");
   const auto path = exe_dir() / "vein_fixture_native.dll";
   auto img = vein::Image::load_file(path);
   check(img.success(), "fixture image loads");
   if (!img)
     return;
 
-  // LoadLibraryExW with no flags: same result contract as LoadLibraryX.
-  {
-    auto res = vein::inject(self, img.value(), vein::InjectionType::LoadLibraryExW,
-                            vein::ExecutionType::NtCreateThreadEx);
-    check(res.success(), "LoadLibraryExW inject succeeds");
-    if (res)
-    {
-      check(res.value().image_base_or_module != 0, "LoadLibraryExW returned non-null module");
-      const auto mod = reinterpret_cast<HMODULE>(res.value().image_base_or_module);
-      const auto fn = reinterpret_cast<FnU32>(::GetProcAddress(mod, "magic_value"));
-      check(fn != nullptr && fn() == 0x4D414749u, "LoadLibraryExW module exports work");
-    }
-    else
-    {
-      std::printf("    error: %s (code %u)\n", res.error().message.c_str(), static_cast<unsigned>(res.error().code));
-    }
-  }
-
-  // LoadLibraryExW with a search flag: still loads by absolute path.
-  {
-    vein::Options opts{};
-    opts.load_flags = static_cast<std::uint32_t>(vein::LoadLibraryFlag::SearchApplicationDir);
-    auto res = vein::inject(self, img.value(), vein::InjectionType::LoadLibraryExW,
-                            vein::ExecutionType::NtCreateThreadEx, opts);
-    check(res.success(), "LoadLibraryExW(SEARCH_APPLICATION_DIR) succeeds");
-  }
-
   // LdrLoadDll: NTSTATUS-driven; base via result slot.
   {
-    auto res = vein::inject(self, img.value(), vein::InjectionType::LdrLoadDll,
-                            vein::ExecutionType::NtCreateThreadEx);
+    auto res = inject_test(self, img.value(), vein::InjectionType::LdrLoadDll, vein::ExecutionType::NtCreateThreadEx);
     check(res.success(), "LdrLoadDll inject succeeds");
     if (res)
     {
@@ -297,33 +331,23 @@ void test_loader_variants(vein::Process& self)
     }
     else
     {
-      std::printf("    error: %s (code %u nt 0x%08X)\n", res.error().message.c_str(),
-                  static_cast<unsigned>(res.error().code), static_cast<unsigned>(res.error().nt_status));
+      std::println("    error: {} (code {} nt 0x{:08X})", res.error().message, static_cast<unsigned>(res.error().code),
+                   static_cast<unsigned>(res.error().nt_status));
     }
   }
 
   // Internal variants: gated off (no guessed RVAs) -> explicit Unsupported.
   for (const auto method : {vein::InjectionType::LdrpLoadDll, vein::InjectionType::LdrpLoadDllInternal})
   {
-    auto res = vein::inject(self, img.value(), method, vein::ExecutionType::NtCreateThreadEx);
+    auto res = inject_test(self, img.value(), method, vein::ExecutionType::NtCreateThreadEx);
     check(!res.success() && res.error().code == vein::ErrorCode::Unsupported,
           "internal loader variant rejected with Unsupported");
-  }
-
-  // Unknown load_flags bits are rejected before any target access.
-  {
-    vein::Options opts{};
-    opts.load_flags = 0x00010000u;  // not a LOAD_LIBRARY_* bit
-    auto res = vein::inject(self, img.value(), vein::InjectionType::LoadLibraryExW,
-                            vein::ExecutionType::NtCreateThreadEx, opts);
-    check(!res.success() && res.error().code == vein::ErrorCode::InvalidArgument,
-          "unknown load_flags rejected with InvalidArgument");
   }
 }
 
 void test_manual_map_same_arch(vein::Process& self)
 {
-  std::printf("[manualmap] same-arch self-injection\n");
+  std::println("[manualmap] same-arch self-injection");
   const auto path = exe_dir() / "vein_fixture_native.dll";
   auto img = vein::Image::load_file(path);
   check(img.success(), "fixture image loads");
@@ -332,15 +356,14 @@ void test_manual_map_same_arch(vein::Process& self)
   // C3: baseline LdrpTlsList node count before this image registers a node.
   const auto tls_head = loader_tls_list_head();
   const int tls_baseline = tls_node_count(tls_head);
-  auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
-                          vein::ExecutionType::NtCreateThreadEx);
+  auto res = inject_test(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
   check(res.success(), "ManualMap inject succeeds");
   if (!res)
   {
     if (res.error().message.size() > 0)
-      std::printf("    error: %s (code %u nt 0x%08X stage %u)\n", res.error().message.c_str(),
-                  static_cast<unsigned>(res.error().code), res.error().nt_status,
-                  static_cast<unsigned>(res.error().stage));
+      std::println("    error: {} (code {} nt 0x{:08X} stage {})", res.error().message,
+                   static_cast<unsigned>(res.error().code), static_cast<unsigned>(res.error().nt_status),
+                   static_cast<unsigned>(res.error().stage));
     return;
   }
   const std::uintptr_t base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
@@ -385,8 +408,7 @@ void test_manual_map_same_arch(vein::Process& self)
     {
       check(::WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0, "post-injection TLS probe thread finished");
       ::CloseHandle(thread);
-      check(probe.value == 0xABCDEF01u,
-            "new thread gets loader-owned TLS template (0xABCDEF01)");
+      check(probe.value == 0xABCDEF01u, "new thread gets loader-owned TLS template (0xABCDEF01)");
     }
   }
 
@@ -398,9 +420,8 @@ void test_manual_map_same_arch(vein::Process& self)
     const auto fn = reinterpret_cast<const char* (*)()>(base + static_str_rva);
     const std::string got = fn() ? fn() : "";
     if (got != "static-inside-fn")
-      std::printf("    static_string_inside_fn=%s\n", got.c_str());
-    check(got == "static-inside-fn",
-          "static std::string inside fn has initial value");
+      std::println("    static_string_inside_fn={}", got);
+    check(got == "static-inside-fn", "static std::string inside fn has initial value");
   }
 
   // Function-local thread_local std::string: only a thread created after the
@@ -414,19 +435,16 @@ void test_manual_map_same_arch(vein::Process& self)
     check(thread != nullptr, "post-injection TLS string thread created");
     if (thread != nullptr)
     {
-      check(::WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0,
-            "post-injection TLS string thread finished");
+      check(::WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0, "post-injection TLS string thread finished");
       ::CloseHandle(thread);
       if (probe.value != "tls-inside-fn")
-        std::printf("    thread_local_string_inside_fn=%s\n", probe.value.c_str());
-      check(probe.value == "tls-inside-fn",
-            "thread_local std::string inside fn has initial value on new thread");
+        std::println("    thread_local_string_inside_fn={}", probe.value);
+      check(probe.value == "tls-inside-fn", "thread_local std::string inside fn has initial value on new thread");
     }
   }
 
   // M9 section mapping default for file-backed images.
-  check(res.value().remote_alloc_kind == vein::RemoteAllocKind::SectionView,
-        "file-backed ManualMap uses SectionView");
+  check(res.value().remote_alloc_kind == vein::RemoteAllocKind::SectionView, "file-backed ManualMap uses SectionView");
   check(res.value().remote_alloc_base == base, "SectionView alloc base == image base");
   MEMORY_BASIC_INFORMATION mbi{};
   if (::VirtualQuery(reinterpret_cast<void*>(base), &mbi, sizeof(mbi)) != 0)
@@ -434,7 +452,7 @@ void test_manual_map_same_arch(vein::Process& self)
     // A SEC_IMAGE section view reports MEM_IMAGE (0x1000000); a non-image
     // section view reports MEM_MAPPED (0x40000). Either proves the image is
     // backed by a section view rather than a private allocation.
-    std::printf("    mapped view type=0x%lX protect=0x%lX\n", mbi.Type, mbi.Protect);
+    std::println("    mapped view type=0x{:X} protect=0x{:X}", mbi.Type, mbi.Protect);
     check(mbi.Type == MEM_IMAGE || mbi.Type == MEM_MAPPED, "mapped view type is image/mapped (not MEM_PRIVATE)");
   }
 
@@ -448,7 +466,7 @@ void test_manual_map_same_arch(vein::Process& self)
       const auto [rva, size] = mapped_directory_entry(base, id);
       if (rva != 0 || size != 0)
       {
-        std::printf("    directory[%u] not cleared: rva=0x%X size=0x%X\n", id, rva, size);
+        std::println("    directory[{}] not cleared: rva=0x{:X} size=0x{:X}", id, rva, size);
         all_zero = false;
       }
     }
@@ -458,14 +476,13 @@ void test_manual_map_same_arch(vein::Process& self)
     const auto [lcfg_rva, lcfg_size] = mapped_directory_entry(base, 10);
     // LoadConfig may be cleared (no GuardCF) or preserved (GuardCF active).
     if (lcfg_rva != 0 || lcfg_size != 0)
-      std::printf("    note: LoadConfig preserved (rva=0x%X size=0x%X)\n", lcfg_rva, lcfg_size);
+      std::println("    note: LoadConfig preserved (rva=0x{:X} size=0x{:X})", lcfg_rva, lcfg_size);
     MEMORY_BASIC_INFORMATION hdr{};
     if (::VirtualQuery(reinterpret_cast<void*>(base), &hdr, sizeof(hdr)) != 0)
       check((hdr.Protect & 0xFF) == PAGE_READONLY, "header page restored to PAGE_READONLY after clean");
   }
 
-  check(loader_lock_released(exe_dir() / "vein_fixture_native.dll"),
-        "loader lock released after successful ManualMap");
+  check(loader_lock_released(exe_dir() / "vein_fixture_native.dll"), "loader lock released after successful ManualMap");
 
   // M9.6 dummy-entry lifecycle: a SectionView cannot be extended, so the dummy
   // LDR_DATA_TABLE_ENTRY lives in a separate RW block. The stub detaches it
@@ -484,7 +501,7 @@ void test_manual_map_same_arch(vein::Process& self)
     }
     else
     {
-      std::printf("    note: loader TLS rollback gate closed (no releaser symbol)\n");
+      std::println("    note: loader TLS rollback gate closed (no releaser symbol)");
       check(res.value().loader_release_tls_rva == 0, "C2: closed gate reports no releaser RVA");
     }
     // C3: the rollback gate keeps the dummy entry resident (the loader node
@@ -509,19 +526,29 @@ void test_manual_map_same_arch(vein::Process& self)
       const bool still_mapped =
           ::VirtualQuery(reinterpret_cast<void*>(base), &resident, sizeof(resident)) != 0 && resident.State != MEM_FREE;
       check(still_mapped, "refused release leaves the registered image mapped");
+      // M9 audit follow-up (#1): a refused release must not advance the
+      // progress flags, so the original result can still be released.
+      check(!gate_less.released, "refused release leaves released flag clear");
     }
 
     // release_image must roll the node back in the target, then unmap.
     const auto rel = vein::release_image(self, res.value());
     check(rel.success(), "release_image rolls back loader-owned TLS result");
     if (!rel.success())
-      std::printf("    release error: %s\n", rel.error().message.c_str());
+      std::println("    release error: {}", rel.error().message);
     if (tls_baseline >= 0)
       check(tls_node_count(tls_head) == tls_baseline, "C3: LdrpTlsList back to baseline after release");
     MEMORY_BASIC_INFORMATION still{};
     const bool released =
         ::VirtualQuery(reinterpret_cast<void*>(base), &still, sizeof(still)) == 0 || still.State == MEM_FREE;
     check(released, "loader-owned image unmapped after rollback");
+    // M9 audit follow-up (#1): a second release on the same result is a no-op
+    // success and never touches the already-freed aux block or image.
+    check(res.value().released && res.value().loader_tls_unlinked, "release progress flags recorded");
+    const auto rel_again = vein::release_image(self, res.value());
+    check(rel_again.success(), "second release_image on a released result is a no-op success");
+    if (tls_baseline >= 0)
+      check(tls_node_count(tls_head) == tls_baseline, "C3: second release leaves LdrpTlsList at baseline");
   }
   else
   {
@@ -529,9 +556,11 @@ void test_manual_map_same_arch(vein::Process& self)
     // Rollback discipline: release the mapped image via the public helper.
     check(vein::release_image(self, res.value()).success(), "release_image succeeds");
     MEMORY_BASIC_INFORMATION after{};
-    const bool released = ::VirtualQuery(reinterpret_cast<void*>(base), &after, sizeof(after)) == 0 ||
-                          after.State == MEM_FREE;
+    const bool released =
+        ::VirtualQuery(reinterpret_cast<void*>(base), &after, sizeof(after)) == 0 || after.State == MEM_FREE;
     check(released, "released section view is no longer mapped");
+    check(res.value().released, "release marks the result released");
+    check(vein::release_image(self, res.value()).success(), "second release_image is a no-op success");
   }
 }
 
@@ -566,7 +595,7 @@ DWORD WINAPI hijack_spinner_proc(LPVOID param)
 // original instruction pointer afterwards (the stub jumps back itself).
 void test_manual_map_thread_hijack(vein::Process& self, bool under_loader_lock)
 {
-  std::printf("[manualmap] ThreadHijack%s\n", under_loader_lock ? " (RunUnderLdrLock)" : "");
+  std::println("[manualmap] ThreadHijack{}", under_loader_lock ? " (RunUnderLdrLock)" : "");
 
   const auto path = exe_dir() / "vein_fixture_native.dll";
   auto img = vein::Image::load_file(path);
@@ -591,14 +620,13 @@ void test_manual_map_thread_hijack(vein::Process& self, bool under_loader_lock)
 
   const std::uint32_t ticks_before = spin.ticks;
 
-  auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
-                          vein::ExecutionType::ThreadHijack, opts);
+  auto res = inject_test(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::ThreadHijack, opts);
   check(res.success(), "ManualMap(ThreadHijack) inject succeeds");
   if (!res)
   {
-    std::printf("    error: %s (code %u nt 0x%08X stage %u)\n", res.error().message.c_str(),
-                static_cast<unsigned>(res.error().code), res.error().nt_status,
-                static_cast<unsigned>(res.error().stage));
+    std::println("    error: {} (code {} nt 0x{:08X} stage {})", res.error().message,
+                 static_cast<unsigned>(res.error().code), static_cast<unsigned>(res.error().nt_status),
+                 static_cast<unsigned>(res.error().stage));
     // Do not assert on the mapped image when the pipeline failed; just stop
     // the victim and bail out.
     spin.stop = 1;
@@ -618,8 +646,7 @@ void test_manual_map_thread_hijack(vein::Process& self, bool under_loader_lock)
           "hijack: magic_value() == 0x4D414749 (reloc/imports ok)");
   const std::uint32_t tag_rva = resolve_export_rva(img.value(), "dllmain_tag_value");
   if (tag_rva != 0)
-    check(reinterpret_cast<FnU32>(base + tag_rva)() == 0xD11A11u,
-          "hijack: DllMain ran on the redirected thread");
+    check(reinterpret_cast<FnU32>(base + tag_rva)() == 0xD11A11u, "hijack: DllMain ran on the redirected thread");
   const std::uint32_t tls_rva = resolve_export_rva(img.value(), "tls_cb_ran_value");
   if (tls_rva != 0)
     check(reinterpret_cast<FnU32>(base + tls_rva)() == 1, "hijack: TLS callback ran");
@@ -633,8 +660,7 @@ void test_manual_map_thread_hijack(vein::Process& self, bool under_loader_lock)
   check(::WaitForSingleObject(thread, 0) == WAIT_TIMEOUT, "hijack: victim thread is still alive");
 
   check(loader_lock_released(exe_dir() / "vein_fixture_native.dll"),
-        under_loader_lock ? "hijack: loader lock released (RunUnderLdrLock)"
-                          : "hijack: loader lock released");
+        under_loader_lock ? "hijack: loader lock released (RunUnderLdrLock)" : "hijack: loader lock released");
 
   spin.stop = 1;
   ::WaitForSingleObject(thread, 5000);
@@ -680,12 +706,12 @@ void test_manual_map_option_gates(vein::Process& self)
   check(img.success(), "options fixture image loads");
   if (!img)
     return;
-  const auto image_size = img.value().size_of_image();
+  const auto image_size = static_cast<std::size_t>(img.value().size_of_image());
 
   auto map_with = [&](vein::OptionBits bits) {
     vein::Options opts{};
     opts.options = bits;
-    return vein::inject(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx, opts);
+    return inject_test(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx, opts);
   };
   auto within_image = [&](std::uintptr_t value, std::uintptr_t base) {
     return value >= base && value < base + image_size;
@@ -704,7 +730,7 @@ void test_manual_map_option_gates(vein::Process& self)
 
   // NoRunDllMain: entry point skipped, DllMain tag stays 0.
   {
-    std::printf("[manualmap] option NoRunDllMain\n");
+    std::println("[manualmap] option NoRunDllMain");
     auto res = map_with(vein::make_options(vein::ManualMapOptions::NoRunDllMain));
     check(res.success(), "NoRunDllMain inject succeeds");
     if (res)
@@ -723,7 +749,7 @@ void test_manual_map_option_gates(vein::Process& self)
   // NoExcuteTls: TLS stage skipped entirely (no loader-owned TLS adopted, no
   // TLS callback executed).
   {
-    std::printf("[manualmap] option NoExcuteTls\n");
+    std::println("[manualmap] option NoExcuteTls");
     auto res = map_with(vein::make_options(vein::ManualMapOptions::NoExcuteTls));
     check(res.success(), "NoExcuteTls inject succeeds");
     if (res)
@@ -743,7 +769,7 @@ void test_manual_map_option_gates(vein::Process& self)
   // imported kernel32 functions - running it with an unresolved IAT would
   // crash the target (which is exactly what the option means).
   {
-    std::printf("[manualmap] option NoResolveImport\n");
+    std::println("[manualmap] option NoResolveImport");
     auto res =
         map_with(vein::make_options(vein::ManualMapOptions::NoResolveImport, vein::ManualMapOptions::NoRunDllMain));
     check(res.success(), "NoResolveImport inject succeeds");
@@ -770,7 +796,7 @@ void test_manual_map_option_gates(vein::Process& self)
   // NoResolveDelayImport: the fixture has no delay imports, so the gate is a
   // no-op here - assert it does not break the pipeline or leave RWX.
   {
-    std::printf("[manualmap] option NoResolveDelayImport\n");
+    std::println("[manualmap] option NoResolveDelayImport");
     auto res = map_with(vein::make_options(vein::ManualMapOptions::NoResolveDelayImport));
     check(res.success(), "NoResolveDelayImport inject succeeds");
     if (res)
@@ -784,7 +810,7 @@ void test_manual_map_option_gates(vein::Process& self)
 
   // NoEnableExceptions: exception stage skipped (x64 function table absent).
   {
-    std::printf("[manualmap] option NoEnableExceptions\n");
+    std::println("[manualmap] option NoEnableExceptions");
     auto res = map_with(vein::make_options(vein::ManualMapOptions::NoEnableExceptions));
     check(res.success(), "NoEnableExceptions inject succeeds");
     if (res)
@@ -799,7 +825,7 @@ void test_manual_map_option_gates(vein::Process& self)
   // NoSetPageProtections: explicit opt-out of the no-RWX guarantee, so the
   // staging RWX must still be there (the option is honoured, not ignored).
   {
-    std::printf("[manualmap] option NoSetPageProtections\n");
+    std::println("[manualmap] option NoSetPageProtections");
     auto res = map_with(vein::make_options(vein::ManualMapOptions::NoSetPageProtections));
     check(res.success(), "NoSetPageProtections inject succeeds");
     if (res)
@@ -812,7 +838,7 @@ void test_manual_map_option_gates(vein::Process& self)
 
   // MapFromMemory: forces allocate+copy even for a file-backed image.
   {
-    std::printf("[manualmap] option MapFromMemory\n");
+    std::println("[manualmap] option MapFromMemory");
     auto res = map_with(vein::make_options(vein::ManualMapOptions::MapFromMemory));
     check(res.success(), "MapFromMemory inject succeeds");
     if (res)
@@ -834,18 +860,17 @@ void test_manual_map_option_gates(vein::Process& self)
 // Exception) must be removed from the clean list.
 void test_manual_map_clean_tls_directory(vein::Process& self)
 {
-  std::printf("[manualmap] Cleanup zeroes TLS directory; new threads keep TLS\n");
+  std::println("[manualmap] Cleanup zeroes TLS directory; new threads keep TLS");
   const auto path = exe_dir() / "vein_fixture_native.dll";
   auto img = vein::Image::load_file(path);
   check(img.success(), "clean TLS fixture loads");
   if (!img)
     return;
   vein::Options opts{};
-  opts.options = vein::make_options(vein::ManualMapOptions::CleanDataDir,
-                                    vein::ManualMapOptions::ShiftModuleBase,
+  opts.options = vein::make_options(vein::ManualMapOptions::CleanDataDir, vein::ManualMapOptions::ShiftModuleBase,
                                     vein::ManualMapOptions::RunUnderLdrLock);
-  auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
-                          vein::ExecutionType::NtCreateThreadEx, opts);
+  auto res =
+      inject_test(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx, opts);
   check(res.success(), "CleanDataDir inject succeeds");
   if (!res)
     return;
@@ -864,20 +889,19 @@ void test_manual_map_clean_tls_directory(vein::Process& self)
     {
       check(::WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0, "post-cleanup TLS probe thread finished");
       ::CloseHandle(thread);
-      check(probe.value == 0xABCDEF01u,
-            "new thread after Cleanup still gets the loader-owned TLS template");
+      check(probe.value == 0xABCDEF01u, "new thread after Cleanup still gets the loader-owned TLS template");
     }
   }
   else
   {
-    std::printf("    note: loader-owned TLS not adopted; new-thread probe skipped\n");
+    std::println("    note: loader-owned TLS not adopted; new-thread probe skipped");
   }
   check(vein::release_image(self, res.value()).success(), "clean TLS release succeeds");
 }
 
 void test_manual_map_copy_fallback(vein::Process& self)
 {
-  std::printf("[manualmap] memory image uses allocate+copy fallback\n");
+  std::println("[manualmap] memory image uses allocate+copy fallback");
   const auto path = exe_dir() / "vein_fixture_native.dll";
   std::vector<std::uint8_t> data;
   {
@@ -902,13 +926,12 @@ void test_manual_map_copy_fallback(vein::Process& self)
   check(img.success(), "memory image parses");
   if (!img)
     return;
-  auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
-                          vein::ExecutionType::NtCreateThreadEx);
+  auto res = inject_test(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
   check(res.success(), "ManualMap(memory image) succeeds");
   if (!res)
   {
-    std::printf("    error: %s (code %u stage %u)\n", res.error().message.c_str(),
-                static_cast<unsigned>(res.error().code), static_cast<unsigned>(res.error().stage));
+    std::println("    error: {} (code {} stage {})", res.error().message, static_cast<unsigned>(res.error().code),
+                 static_cast<unsigned>(res.error().stage));
     return;
   }
   const std::uintptr_t base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
@@ -954,41 +977,43 @@ void test_manual_map_copy_fallback(vein::Process& self)
   }
 }
 
-void test_manual_map_shift(vein::Process& self, std::uint32_t requested_shift, std::uint32_t expected_shift)
+void test_manual_map_shift(vein::Process& self)
 {
-  std::printf("[manualmap] image_shift=%u (expect alloc_base + %u)\n", requested_shift, expected_shift);
+  std::println("[manualmap] Vein-selected image shift");
+  check(!vein::has_option(vein::kDefaultManualMapOptions, vein::ManualMapOptions::ShiftModuleBase),
+        "ShiftModuleBase is opt-in by default");
   const auto path = exe_dir() / "vein_fixture_native.dll";
   auto img = vein::Image::load_file(path);
   check(img.success(), "fixture image loads");
   if (!img)
     return;
   vein::Options opts{};
-  opts.image_shift = requested_shift;
-  auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
-                          vein::ExecutionType::NtCreateThreadEx, opts);
+  opts.options = vein::set_option(vein::kDefaultManualMapOptions, vein::ManualMapOptions::ShiftModuleBase);
+  auto res =
+      inject_test(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx, opts);
   check(res.success(), "ManualMap(shifted) succeeds");
   if (!res)
   {
-    std::printf("    error: %s (code %u stage %u)\n", res.error().message.c_str(),
-                static_cast<unsigned>(res.error().code), static_cast<unsigned>(res.error().stage));
+    std::println("    error: {} (code {} stage {})", res.error().message, static_cast<unsigned>(res.error().code),
+                 static_cast<unsigned>(res.error().stage));
     return;
   }
   const std::uintptr_t image_base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
   const std::uintptr_t alloc_base = res.value().remote_alloc_base;
   check(res.value().remote_alloc_kind == vein::RemoteAllocKind::PrivateAllocation,
         "shifted image uses PrivateAllocation");
-  check(image_base == alloc_base + expected_shift, "image_base == remote_alloc_base + shift");
+  const std::uintptr_t shift = image_base - alloc_base;
+  check(shift >= 0x10000 && shift <= (16u << 20) && (shift & 0xFFFFu) == 0,
+        "Vein-selected shift is 64 KiB aligned and within 16 MiB");
   // Page-rounded image span, plus the embedded loader-metadata tail when the
   // exact-build gate matched (PrivateAllocation two-path placement).
-  const std::size_t image_span =
-      static_cast<std::size_t>((img.value().size_of_image() + 0xFFFull) & ~0xFFFull);
-  const std::size_t total =
-      static_cast<std::size_t>(expected_shift) + image_span +
-      (res.value().loader_tls_owned ? res.value().remote_loader_aux_size : 0);
+  const std::size_t image_span = static_cast<std::size_t>((img.value().size_of_image() + 0xFFFull) & ~0xFFFull);
+  const std::size_t total = static_cast<std::size_t>(shift) + image_span +
+                            (res.value().loader_tls_owned ? res.value().remote_loader_aux_size : 0);
   check(res.value().remote_alloc_size == total, "remote_alloc_size == shift + image span (+ metadata)");
   if (res.value().loader_tls_owned)
   {
-    const std::uintptr_t expected_aux = alloc_base + static_cast<std::uintptr_t>(expected_shift) + image_span;
+    const std::uintptr_t expected_aux = alloc_base + shift + image_span;
     check(res.value().remote_loader_aux_base == expected_aux,
           "shifted loader metadata is embedded in the allocation tail");
     MEMORY_BASIC_INFORMATION tail{};
@@ -1018,7 +1043,7 @@ void test_manual_map_shift(vein::Process& self, std::uint32_t requested_shift, s
   }
 
   // Prefix must not be accessible (PAGE_NOACCESS) and nothing may remain RWX.
-  if (alloc_base != 0 && expected_shift != 0)
+  if (alloc_base != 0 && shift != 0)
   {
     MEMORY_BASIC_INFORMATION mbi{};
     if (::VirtualQuery(reinterpret_cast<void*>(alloc_base), &mbi, sizeof(mbi)) != 0)
@@ -1102,7 +1127,7 @@ auto loader_lock_released(const std::filesystem::path& path) -> bool
 // of an injection is not reproducible from the public API.
 void test_cleanup_failure_keeps_ownership()
 {
-  std::printf("[manualmap] Cleanup failure keeps the mapped image\n");
+  std::println("[manualmap] Cleanup failure keeps the mapped image");
   vein::InjectionResult mapped{};
   mapped.remote_alloc_base = 0x1000;
   mapped.remote_alloc_size = 0x2000;
@@ -1119,9 +1144,117 @@ void test_cleanup_failure_keeps_ownership()
   check(clean.cleanup_error.code == vein::ErrorCode::Ok, "successful cleanup attaches no error");
 }
 
+// M9 audit follow-up (#1): release_image records completed steps, so a retry
+// after a partial failure resumes at the failed step instead of touching remote
+// allocations that were already freed. The TLS step is forced to fail with a
+// bad prologue gate on a result whose TLS stage never ran (NoExcuteTls), so the
+// import block is freed first and then the retry fails again at TLS without
+// re-reading the freed block.
+void test_release_retry_after_partial_failure(vein::Process& self)
+{
+  std::println("[manualmap] release retry resumes after a partial failure");
+  auto img = vein::Image::load_file(exe_dir() / "vein_fixture_native.dll");
+  check(img.success(), "retry fixture image loads");
+  if (!img)
+    return;
+  vein::Options options{};
+  options.options = vein::set_option(vein::kDefaultManualMapOptions, vein::ManualMapOptions::NoExcuteTls);
+  auto res =
+      inject_test(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx, options);
+  check(res.success(), "retry fixture ManualMap succeeds");
+  if (!res)
+    return;
+  auto result = res.value();
+  check(!result.loader_tls_owned, "NoExcuteTls leaves loader-owned TLS unused");
+  if (result.loader_tls_owned)
+  {
+    (void)vein::release_image(self, result);
+    return;
+  }
+  const std::uintptr_t base = static_cast<std::uintptr_t>(result.image_base_or_module);
+  const auto ntdll = reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(L"ntdll.dll"));
+  check(ntdll != 0, "ntdll base available for the fake gate");
+  result.loader_tls_owned = true;
+  result.loader_tls_entry = 0x1000;
+  result.loader_release_tls = ntdll;
+  result.loader_release_prologue = 0;  // mismatches the in-memory prologue
+  result.loader_ntdll_base = ntdll;
+  result.loader_ntdll_size = 0x1000000;
+  result.loader_aux_separate = false;
+
+  const auto first = vein::release_image(self, result);
+  check(!first.success(), "release fails at the TLS rollback step");
+  check(result.import_block_freed, "import-block step is recorded before the TLS failure");
+  check(!result.loader_tls_unlinked && !result.released, "failed release leaves later steps pending");
+  MEMORY_BASIC_INFORMATION still{};
+  const bool mapped =
+      ::VirtualQuery(reinterpret_cast<void*>(base), &still, sizeof(still)) != 0 && still.State != MEM_FREE;
+  check(mapped, "image stays mapped after a failed release");
+
+  const auto second = vein::release_image(self, result);
+  check(!second.success(), "retry still fails at the TLS rollback step");
+  check(!result.loader_tls_unlinked && !result.released, "retry does not advance past the failed step");
+
+  // Drop the fake TLS gate and finish the release: the image must unmap.
+  result.loader_tls_owned = false;
+  const auto finished = vein::release_image(self, result);
+  check(finished.success(), "release completes once the failed step is skipped");
+  check(result.released, "final release marks the result released");
+  const bool unmapped =
+      ::VirtualQuery(reinterpret_cast<void*>(base), &still, sizeof(still)) == 0 || still.State == MEM_FREE;
+  check(unmapped, "image is unmapped by the completed release");
+}
+
+// M9 audit follow-up (#2): the result slot and unload block are owned by a
+// scope guard for the whole injection attempt, so an error return after the
+// unload block is allocated must not leak it. Exercised directly on the guard
+// with a real target allocation (a forced mid-injection failure is not
+// reproducible through the public API).
+void test_scoped_allocation_frees_on_error()
+{
+  std::println("[manualmap] error-path allocation guard frees the block");
+  auto self = vein::Process::open(::GetCurrentProcessId());
+  check(self.success(), "self process opens for guard test");
+  if (!self)
+    return;
+  vein::RemoteMemory mem(self.value());
+  auto alloc = mem.allocate(0, 0x100, PAGE_READWRITE);
+  check(alloc.success(), "guard test block allocates");
+  if (!alloc)
+    return;
+  const std::uintptr_t block = alloc.value();
+  {
+    vein::detail::ScopedRemoteAllocation guard(mem);
+    guard.adopt(block);
+  }
+  MEMORY_BASIC_INFORMATION after{};
+  const bool freed =
+      ::VirtualQuery(reinterpret_cast<void*>(block), &after, sizeof(after)) == 0 || after.State == MEM_FREE;
+  check(freed, "scope guard frees an owned block on exit");
+
+  // release() transfers ownership: the guard must not free it.
+  auto alloc2 = mem.allocate(0, 0x100, PAGE_READWRITE);
+  check(alloc2.success(), "second guard test block allocates");
+  if (alloc2)
+  {
+    std::uintptr_t transferred = 0;
+    {
+      vein::detail::ScopedRemoteAllocation guard(mem);
+      guard.adopt(alloc2.value());
+      transferred = guard.release();
+    }
+    check(transferred == alloc2.value(), "release() returns the owned address");
+    MEMORY_BASIC_INFORMATION still{};
+    const bool resident =
+        ::VirtualQuery(reinterpret_cast<void*>(transferred), &still, sizeof(still)) != 0 && still.State != MEM_FREE;
+    check(resident, "released block stays allocated");
+    (void)mem.free(transferred);
+  }
+}
+
 void test_manual_map_dllmain_false(vein::Process& self)
 {
-  std::printf("[manualmap] DllMain FALSE fails at DllMain stage\n");
+  std::println("[manualmap] DllMain FALSE fails at DllMain stage");
   const auto path = exe_dir() / "vein_fixture_fail.dll";
   auto img = vein::Image::load_file(path);
   check(img.success(), "fail fixture image loads");
@@ -1131,21 +1264,19 @@ void test_manual_map_dllmain_false(vein::Process& self)
   // not have loaded. The failed map must free it again (and must never touch a
   // module that was already loaded).
   const bool version_before = ::GetModuleHandleW(L"version.dll") != nullptr;
-  auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
-                          vein::ExecutionType::NtCreateThreadEx);
+  auto res = inject_test(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
   check(!res.success(), "ManualMap(FALSE DllMain) fails");
   if (!res)
   {
-    std::printf("    error: %s (stage %u nt 0x%08X)\n", res.error().message.c_str(),
-                static_cast<unsigned>(res.error().stage), res.error().nt_status);
+    std::println("    error: {} (stage {} nt 0x{:08X})", res.error().message, static_cast<unsigned>(res.error().stage),
+                 static_cast<unsigned>(res.error().nt_status));
     check(res.error().stage == vein::MapStage::DllMain, "failure stage == DllMain");
     check(res.error().message.find("imports and exception table rolled back") != std::string::npos,
           "failure message reports the import/exception rollback");
     const bool version_after = ::GetModuleHandleW(L"version.dll") != nullptr;
     check(version_after == version_before, "dependency loaded by Imports is freed on failure");
   }
-  check(loader_lock_released(exe_dir() / "vein_fixture_native.dll"),
-        "loader lock released after failed ManualMap");
+  check(loader_lock_released(exe_dir() / "vein_fixture_native.dll"), "loader lock released after failed ManualMap");
 }
 
 // M9.6/M9 C3: DllMain FALSE with a TLS directory. Loader-owned TLS is adopted
@@ -1155,7 +1286,7 @@ void test_manual_map_dllmain_false(vein::Process& self)
 // way the loader lock stays free and the target stays healthy.
 void test_manual_map_dllmain_false_tls(vein::Process& self)
 {
-  std::printf("[manualmap] DllMain FALSE with TLS (rollback on failure)\n");
+  std::println("[manualmap] DllMain FALSE with TLS (rollback on failure)");
   const auto path = exe_dir() / "vein_fixture_fail_tls.dll";
   auto img = vein::Image::load_file(path);
   check(img.success(), "fail-tls fixture image loads");
@@ -1163,13 +1294,13 @@ void test_manual_map_dllmain_false_tls(vein::Process& self)
     return;
   const auto tls_head = loader_tls_list_head();
   const int baseline = tls_node_count(tls_head);
-  auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
+  auto res = inject_test(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
   check(!res.success(), "ManualMap(FALSE DllMain + TLS) fails");
   if (res)
     return;
   const auto& err = res.error();
-  std::printf("    error: %s (stage %u nt 0x%08X)\n", err.message.c_str(), static_cast<unsigned>(err.stage),
-              err.nt_status);
+  std::println("    error: {} (stage {} nt 0x{:08X})", err.message, static_cast<unsigned>(err.stage),
+               static_cast<unsigned>(err.nt_status));
   check(err.stage == vein::MapStage::DllMain, "failure stage == DllMain (TLS fixture)");
   const bool rolled_back = err.message.find("loader-owned TLS node rolled back") != std::string::npos;
   const bool leaked = err.message.find("loader-owned TLS adopted") != std::string::npos;
@@ -1183,14 +1314,14 @@ void test_manual_map_dllmain_false_tls(vein::Process& self)
   if (healthy)
   {
     auto lib =
-        vein::inject(self, healthy.value(), vein::InjectionType::LoadLibraryX, vein::ExecutionType::NtCreateThreadEx);
+        inject_test(self, healthy.value(), vein::InjectionType::LoadLibraryX, vein::ExecutionType::NtCreateThreadEx);
     check(lib.success(), "LoadLibraryW still works after rolled-back failure");
   }
 }
 
 void test_manual_map_seh(vein::Process& self)
 {
-  std::printf("[manualmap] SEH probe fixture\n");
+  std::println("[manualmap] SEH probe fixture");
   const auto path = exe_dir() / "vein_fixture_native.dll";
   auto img = vein::Image::load_file(path);
   check(img.success(), "fixture image loads");
@@ -1199,8 +1330,7 @@ void test_manual_map_seh(vein::Process& self)
 
   // Sanity: the fixture's SEH probe works when normally loaded.
   {
-    auto res = vein::inject(self, img.value(), vein::InjectionType::LoadLibraryX,
-                            vein::ExecutionType::NtCreateThreadEx);
+    auto res = inject_test(self, img.value(), vein::InjectionType::LoadLibraryX, vein::ExecutionType::NtCreateThreadEx);
     check(res.success(), "LoadLibraryX fixture load succeeds");
     if (res)
     {
@@ -1213,15 +1343,14 @@ void test_manual_map_seh(vein::Process& self)
 
   // ManualMap: x64 uses RtlAddFunctionTable; x86 exercises frame-based SEH.
   {
-    auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
-                            vein::ExecutionType::NtCreateThreadEx);
+    auto res = inject_test(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
     check(res.success(), "ManualMap inject succeeds");
     if (!res)
     {
       if (res.error().message.size() > 0)
-        std::printf("    error: %s (code %u stage %u nt 0x%08X)\n", res.error().message.c_str(),
-                    static_cast<unsigned>(res.error().code), static_cast<unsigned>(res.error().stage),
-                    res.error().nt_status);
+        std::println("    error: {} (code {} stage {} nt 0x{:08X})", res.error().message,
+                     static_cast<unsigned>(res.error().code), static_cast<unsigned>(res.error().stage),
+                     static_cast<unsigned>(res.error().nt_status));
       return;
     }
     const std::uintptr_t base = static_cast<std::uintptr_t>(res.value().image_base_or_module);
@@ -1265,18 +1394,18 @@ void test_seh_cross_arch_target()
   // STATUS_ACCESS_DENIED / 0xC0000022) -- so there is nothing to exercise
   // there; record the skip instead of failing on a platform limitation.
 #if !defined(_M_X64)
-  std::printf("[manualmap] cross-arch SEH target: skipped on x86 host "
-              "(WOW64 cannot create threads in an x64 target)\n");
+  std::println("[manualmap] cross-arch SEH target: skipped on x86 host "
+               "(WOW64 cannot create threads in an x64 target)");
   return;
 #endif
   const char* target_name = "vein_target_x86.exe";
   const char* fixture_name = "vein_fixture_x86.dll";
-  std::printf("[manualmap] cross-arch SEH target (%s -> %s)\n", target_name, fixture_name);
+  std::println("[manualmap] cross-arch SEH target ({} -> {})", target_name, fixture_name);
   const auto target_path = exe_dir() / target_name;
   const auto fixture_path = exe_dir() / fixture_name;
   if (!std::filesystem::exists(target_path) || !std::filesystem::exists(fixture_path))
   {
-    std::printf("  [skip] target/fixture not present in build tree\n");
+    std::println("  [skip] target/fixture not present in build tree");
     return;
   }
   auto img = vein::Image::load_file(fixture_path);
@@ -1288,8 +1417,7 @@ void test_seh_cross_arch_target()
   si.cb = sizeof(si);
   PROCESS_INFORMATION pi{};
   std::wstring cmd = target_path.wstring();
-  if (!::CreateProcessW(target_path.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0,
-                        nullptr, nullptr, &si, &pi))
+  if (!::CreateProcessW(target_path.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
   {
     check(false, "cross SEH target process starts");
     return;
@@ -1304,8 +1432,8 @@ void test_seh_cross_arch_target()
   if (proc)
   {
     check(proc.value().arch() == img.value().arch(), "cross SEH target arch matches fixture arch");
-    auto res = vein::inject(proc.value(), img.value(), vein::InjectionType::ManualMap,
-                            vein::ExecutionType::NtCreateThreadEx);
+    auto res =
+        inject_test(proc.value(), img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
     check(res.success(), "cross SEH ManualMap inject succeeds");
     if (res)
     {
@@ -1313,33 +1441,30 @@ void test_seh_cross_arch_target()
       check(seh_rva != 0, "cross SEH export seh_probe_remote RVA resolves");
       if (seh_rva != 0)
       {
-        const std::uint64_t remote_fn =
-            static_cast<std::uint64_t>(res.value().image_base_or_module) + seh_rva;
+        const std::uint64_t remote_fn = static_cast<std::uint64_t>(res.value().image_base_or_module) + seh_rva;
         vein::Options opts{};
         opts.timeout = std::chrono::milliseconds(5000);
         vein::remote::RemoteExecutor executor(proc.value());
-        auto outcome = executor.execute(vein::remote::ExecutionMethod::NtCreateThreadEx,
-                                        img.value().arch(), remote_fn, 0u, opts);
+        auto outcome =
+            executor.execute(vein::remote::ExecutionMethod::NtCreateThreadEx, img.value().arch(), remote_fn, 0u, opts);
         check(outcome.success(), "cross SEH remote call executes");
         if (outcome)
         {
-          std::printf("    cross SEH remote result=0x%llX\n",
-                      static_cast<unsigned long long>(outcome.value().result));
-          check(outcome.value().result == 0x5E4A5E4Au,
-                "cross SEH probe handled exception on target (0x5E4A5E4A)");
+          std::println("    cross SEH remote result=0x{:X}", static_cast<unsigned long long>(outcome.value().result));
+          check(outcome.value().result == 0x5E4A5E4Au, "cross SEH probe handled exception on target (0x5E4A5E4A)");
         }
         else
         {
-          std::printf("    error: %s (code %u nt 0x%08X)\n", outcome.error().message.c_str(),
-                      static_cast<unsigned>(outcome.error().code), outcome.error().nt_status);
+          std::println("    error: {} (code {} nt 0x{:08X})", outcome.error().message,
+                       static_cast<unsigned>(outcome.error().code), static_cast<unsigned>(outcome.error().nt_status));
         }
       }
     }
     else if (res.error().message.size() > 0)
     {
-      std::printf("    error: %s (code %u stage %u nt 0x%08X)\n", res.error().message.c_str(),
-                  static_cast<unsigned>(res.error().code), static_cast<unsigned>(res.error().stage),
-                  res.error().nt_status);
+      std::println("    error: {} (code {} stage {} nt 0x{:08X})", res.error().message,
+                   static_cast<unsigned>(res.error().code), static_cast<unsigned>(res.error().stage),
+                   static_cast<unsigned>(res.error().nt_status));
     }
   }
   ::TerminateProcess(pi.hProcess, 0);
@@ -1355,7 +1480,7 @@ void test_seh_cross_arch_target()
 // directory, NoRunDllMain skips DllMain but still maps).
 void test_injection_param(vein::Process& self)
 {
-  std::printf("[params] InjectionParam user_data + log + option bits\n");
+  std::println("[params] InjectionParam user_data + log + option bits");
   const auto path = exe_dir() / "vein_fixture_native.dll";
 
   // 1) user_data -> lpReserved + log callback captures a terminal message.
@@ -1394,8 +1519,7 @@ void test_injection_param(vein::Process& self)
         const auto fn = reinterpret_cast<std::uintptr_t(__stdcall*)()>(base + rva);
         const std::uintptr_t got_reserved = fn();
         if (got_reserved != 0xFEEDFACEu)
-          std::printf("    dllmain_reserved_value=0x%llX\n",
-                      static_cast<unsigned long long>(got_reserved));
+          std::println("    dllmain_reserved_value=0x{:X}", static_cast<unsigned long long>(got_reserved));
         check(got_reserved == 0xFEEDFACEu, "DllMain lpReserved == user_data (0xFEEDFACE)");
       }
       check(!messages.empty(), "user log callback received messages");
@@ -1409,10 +1533,9 @@ void test_injection_param(vein::Process& self)
       // Parameter-less user macros: VEIN_LOG / VEIN_LOG_ERROR format with
       // std::format and reach the global sink when no inject() scope is active.
       std::vector<std::string> global_messages;
-      vein::set_global_log_sink(
-          [&](vein::LogLevel level, std::string_view text, void*) {
-            global_messages.push_back(std::format("{}:{}", static_cast<int>(level), text));
-          });
+      vein::set_global_log_sink([&](vein::LogLevel level, std::string_view text, void*) {
+        global_messages.push_back(std::format("{}:{}", static_cast<int>(level), text));
+      });
       VEIN_LOG("Log {}", 1);
       VEIN_LOG_ERROR("This Error {}", 42);
       vein::set_global_log_sink(nullptr);
@@ -1424,8 +1547,7 @@ void test_injection_param(vein::Process& self)
       (void)vein::release_image(self, res.value());
     }
     else
-      std::printf("    error: %s (code %u)\n", res.error().message.c_str(),
-                  static_cast<unsigned>(res.error().code));
+      std::println("    error: {} (code {})", res.error().message, static_cast<unsigned>(res.error().code));
   }
 
   // 1b) PID overload of inject(param) + alias fields `injection_type` /
@@ -1446,6 +1568,25 @@ void test_injection_param(vein::Process& self)
     check(res.success(), "inject(param) PID overload LoadLibraryX succeeds");
     if (res)
       check(res.value().image_base_or_module != 0, "LoadLibraryX via inject(param) returned a module");
+  }
+
+  // Fluent API parity: builder fields flow through the same single-call
+  // validation and injection path.
+  {
+    auto img = vein::Image::load_file(path);
+    check(img.success(), "fluent fixture image loads");
+    if (!img)
+      return;
+    auto res = vein::InjectionBuilder{}
+                   .process(self)
+                   .image(img.value())
+                   .method(vein::InjectionType::ManualMap)
+                   .execution_type(vein::ExecutionType::NtCreateThreadEx)
+                   .timeout(std::chrono::milliseconds{5000})
+                   .inject();
+    check(res.success(), "fluent ManualMap API succeeds");
+    if (res)
+      check(vein::release_image(self, res.value()).success(), "fluent ManualMap result releases");
   }
 
   // 1c) Missing target (.pid == 0 and .process == nullptr) is rejected.
@@ -1471,8 +1612,7 @@ void test_injection_param(vein::Process& self)
         .process = &self,
         .image = img.value(),
         .method = vein::InjectionType::ManualMap,
-        .options = vein::kDefaultManualMapOptions |
-                   vein::make_options(vein::ManualMapOptions::MapFromMemory),
+        .options = vein::kDefaultManualMapOptions | vein::make_options(vein::ManualMapOptions::MapFromMemory),
     };
     auto res = vein::inject(param);
     check(res.success(), "ManualMap(MapFromMemory) succeeds");
@@ -1494,8 +1634,7 @@ void test_injection_param(vein::Process& self)
         .process = &self,
         .image = img.value(),
         .method = vein::InjectionType::ManualMap,
-        .options = vein::unset_option(vein::kDefaultManualMapOptions,
-                                      vein::ManualMapOptions::CleanDataDir),
+        .options = vein::unset_option(vein::kDefaultManualMapOptions, vein::ManualMapOptions::CleanDataDir),
     };
     auto res = vein::inject(param);
     check(res.success(), "ManualMap(no CleanDataDir) succeeds");
@@ -1519,9 +1658,9 @@ void test_injection_param(vein::Process& self)
         .process = &self,
         .image = img.value(),
         .method = vein::InjectionType::ManualMap,
-        .options = vein::unset_option(
-            vein::set_option(vein::kDefaultManualMapOptions, vein::ManualMapOptions::NoRunDllMain),
-            vein::ManualMapOptions::CleanDataDir),
+        .options =
+            vein::unset_option(vein::set_option(vein::kDefaultManualMapOptions, vein::ManualMapOptions::NoRunDllMain),
+                               vein::ManualMapOptions::CleanDataDir),
     };
     auto res = vein::inject(param);
     check(res.success(), "ManualMap(NoRunDllMain) succeeds");
@@ -1554,7 +1693,7 @@ void test_injection_param(vein::Process& self)
           "cloaking option rejected with Unsupported");
   }
 
-  // 6) image_shift requires ShiftModuleBase.
+  // 6) ShiftModuleBase is opt-in; disabling it keeps image and allocation bases equal.
   {
     auto img = vein::Image::load_file(path);
     if (!img)
@@ -1563,19 +1702,22 @@ void test_injection_param(vein::Process& self)
         .process = &self,
         .image = img.value(),
         .method = vein::InjectionType::ManualMap,
-        .options = vein::unset_option(vein::kDefaultManualMapOptions,
-                                      vein::ManualMapOptions::ShiftModuleBase),
-        .image_shift = 0x10000u,
+        .options = vein::unset_option(vein::kDefaultManualMapOptions, vein::ManualMapOptions::ShiftModuleBase),
     };
     auto res = vein::inject(param);
-    check(!res.success() && res.error().code == vein::ErrorCode::InvalidArgument,
-          "image_shift without ShiftModuleBase rejected");
+    check(res.success(), "ManualMap without ShiftModuleBase succeeds");
+    if (res)
+    {
+      check(res.value().image_base_or_module == res.value().remote_alloc_base,
+            "disabled ShiftModuleBase leaves image at allocation base");
+      (void)vein::release_image(self, res.value());
+    }
   }
 }
 
 void test_facade_option_validation(vein::Process& self)
 {
-  std::printf("[facade] option validation\n");
+  std::println("[facade] option validation");
   const auto path = exe_dir() / "vein_fixture_native.dll";
   auto img = vein::Image::load_file(path);
   check(img.success(), "fixture image loads");
@@ -1584,33 +1726,26 @@ void test_facade_option_validation(vein::Process& self)
 
   vein::Options bad_flags{};
   bad_flags.flags = 1u;
-  auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
-                          vein::ExecutionType::NtCreateThreadEx, bad_flags);
+  auto res =
+      inject_test(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx, bad_flags);
   check(!res.success() && res.error().code == vein::ErrorCode::Unsupported,
         "unknown Options.flags rejected with Unsupported");
 
   vein::Options bad_timeout{};
   bad_timeout.timeout = std::chrono::milliseconds(-1);
-  res = vein::inject(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx,
-                     bad_timeout);
+  res = inject_test(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx,
+                    bad_timeout);
   check(!res.success() && res.error().code == vein::ErrorCode::InvalidArgument,
         "negative timeout rejected with InvalidArgument");
-
-  vein::Options bad_shift{};
-  bad_shift.image_shift = (16u << 20) + 0x10000u;  // > 16 MiB after rounding
-  res = vein::inject(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx,
-                     bad_shift);
-  check(!res.success() && res.error().code == vein::ErrorCode::InvalidArgument,
-        "oversized image_shift rejected with InvalidArgument");
 }
 
 void test_cross_arch(const char* fixture_name)
 {
-  std::printf("[manualmap] cross-arch fixture %s\n", fixture_name);
+  std::println("[manualmap] cross-arch fixture {}", fixture_name);
   const auto path = exe_dir() / fixture_name;
   if (!std::filesystem::exists(path))
   {
-    std::printf("  [skip] fixture not present in build tree\n");
+    std::println("  [skip] fixture not present in build tree");
     return;
   }
   // Cross-arch target: spawn a helper of the opposite arch? The test runs
@@ -1622,15 +1757,15 @@ void test_cross_arch(const char* fixture_name)
   check(img.success(), "cross fixture image loads");
   if (!img)
     return;
-  std::printf("  [ok] cross fixture arch detected: %u\n", static_cast<unsigned>(img.value().arch()));
+  std::println("  [ok] cross fixture arch detected: {}", static_cast<unsigned>(img.value().arch()));
   // Attempt injection into self must fail with ArchMismatch (proves the
   // cross guard works in both directions).
   auto self = vein::Process::open(::GetCurrentProcessId());
   check(self.success(), "self process opens");
   if (!self)
     return;
-  auto res = vein::inject(self.value(), img.value(), vein::InjectionType::ManualMap,
-                          vein::ExecutionType::NtCreateThreadEx);
+  auto res =
+      inject_test(self.value(), img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
   check(!res.success() && res.error().code == vein::ErrorCode::ArchMismatch,
         "cross-arch self-injection rejected with ArchMismatch");
 }
@@ -1653,17 +1788,17 @@ LONG WINAPI veh_first(EXCEPTION_POINTERS* ep)
   const USHORT bt_count = ::RtlCaptureStackBackTrace(0, 16, bt_frames, nullptr);
   MEMORY_BASIC_INFORMATION mbi{};
   ::VirtualQuery(rec.ExceptionAddress, &mbi, sizeof(mbi));
-  std::fprintf(stderr, "[test-veh] code=0x%08lX addr=%p alloc_base=%p off=%llx tid=%lu main_tid=%lu\n",
-               rec.ExceptionCode, rec.ExceptionAddress, mbi.AllocationBase,
+  std::println(stderr, "[test-veh] code=0x{:08X} addr={} alloc_base={} off={:x} tid={} main_tid={}", rec.ExceptionCode,
+               rec.ExceptionAddress, mbi.AllocationBase,
                static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(rec.ExceptionAddress) -
                                                reinterpret_cast<std::uintptr_t>(mbi.AllocationBase)),
                ::GetCurrentThreadId(), g_main_tid);
   if (bt_count > 0)
   {
-    std::fprintf(stderr, "[test-veh] bt (%u):", bt_count);
+    std::print(stderr, "[test-veh] bt ({}):", bt_count);
     for (USHORT i = 0; i < bt_count; ++i)
-      std::fprintf(stderr, " %p", bt_frames[i]);
-    std::fprintf(stderr, "\n");
+      std::print(stderr, " {}", bt_frames[i]);
+    std::println(stderr, "");
   }
   std::fflush(stderr);
   return EXCEPTION_CONTINUE_SEARCH;
@@ -1675,15 +1810,15 @@ int main(int argc, char** argv)
 {
   ::SetUnhandledExceptionFilter([](EXCEPTION_POINTERS* ep) -> LONG {
 #if defined(_M_X64)
-    std::fprintf(stderr, "[unhandled] code=0x%08lX addr=%p rip=%llx rsp=%llx tid=%lu\n",
+    std::println(stderr, "[unhandled] code=0x{:08X} addr={} rip={:x} rsp={:x} tid={}",
                  ep->ExceptionRecord->ExceptionCode, ep->ExceptionRecord->ExceptionAddress,
                  static_cast<unsigned long long>(ep->ContextRecord->Rip),
                  static_cast<unsigned long long>(ep->ContextRecord->Rsp), ::GetCurrentThreadId());
 #else
-    std::fprintf(stderr, "[unhandled] code=0x%08lX addr=%p eip=%lx esp=%lx tid=%lu\n",
+    std::println(stderr, "[unhandled] code=0x{:08X} addr={} eip={:x} esp={:x} tid={}",
                  ep->ExceptionRecord->ExceptionCode, ep->ExceptionRecord->ExceptionAddress,
-                 static_cast<unsigned long>(ep->ContextRecord->Eip),
-                 static_cast<unsigned long>(ep->ContextRecord->Esp), ::GetCurrentThreadId());
+                 static_cast<unsigned long>(ep->ContextRecord->Eip), static_cast<unsigned long>(ep->ContextRecord->Esp),
+                 ::GetCurrentThreadId());
 #endif
     std::fflush(stderr);
     return EXCEPTION_CONTINUE_SEARCH;
@@ -1694,7 +1829,7 @@ int main(int argc, char** argv)
   auto self = vein::Process::open(::GetCurrentProcessId());
   if (!self)
   {
-    std::printf("FAIL: self process open failed\n");
+    std::println("FAIL: self process open failed");
     return 1;
   }
 
@@ -1708,6 +1843,10 @@ int main(int argc, char** argv)
     test_manual_map_dllmain_false(self.value());
   if (only == "cleanup" || only.empty())
     test_cleanup_failure_keeps_ownership();
+  if (only == "guard" || only.empty())
+    test_scoped_allocation_frees_on_error();
+  if (only == "retry" || only.empty())
+    test_release_retry_after_partial_failure(self.value());
   if (only == "mmhijack" || only.empty())
   {
     test_manual_map_thread_hijack(self.value(), false);
@@ -1723,8 +1862,7 @@ int main(int argc, char** argv)
     test_manual_map_clean_tls_directory(self.value());
   if (only == "shift" || only.empty())
   {
-    test_manual_map_shift(self.value(), 0x10000u, 0x10000u);
-    test_manual_map_shift(self.value(), 0x20001u, 0x30000u);
+    test_manual_map_shift(self.value());
   }
   if (only == "facade" || only.empty())
     test_facade_option_validation(self.value());
@@ -1743,6 +1881,9 @@ int main(int argc, char** argv)
 #endif
   }
 
-  std::printf(g_failures == 0 ? "manual_map_test: PASS\n" : "manual_map_test: FAIL (%d)\n", g_failures);
+  if (g_failures == 0)
+    std::println("manual_map_test: PASS");
+  else
+    std::println("manual_map_test: FAIL ({})", g_failures);
   return g_failures == 0 ? 0 : 1;
 }

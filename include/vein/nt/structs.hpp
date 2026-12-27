@@ -33,11 +33,11 @@ struct SystemThreadInformation
   std::uint32_t WaitTime{0};
   void* StartAddress{nullptr};
   ClientId ClientId{};
-  std::int32_t Priority{0};          // KPRIORITY
-  std::int32_t BasePriority{0};      // KPRIORITY
+  std::int32_t Priority{0};      // KPRIORITY
+  std::int32_t BasePriority{0};  // KPRIORITY
   std::uint32_t ContextSwitches{0};
-  std::uint32_t ThreadState{0};      // KTHREAD_STATE
-  std::uint32_t WaitReason{0};       // KWAIT_REASON
+  std::uint32_t ThreadState{0};  // KTHREAD_STATE
+  std::uint32_t WaitReason{0};   // KWAIT_REASON
 };
 
 struct SystemProcessInformation
@@ -83,11 +83,9 @@ inline constexpr std::uint32_t kSystemProcessInformation = 5;  // SYSTEM_INFORMA
 
 // Layout guards for the snapshot parser (must match SYSTEM_PROCESS_INFORMATION).
 // Threads offset: 256 on x64, 184 on x86. UniqueProcessId: 80 on x64, 68 on x86.
-static_assert(
-    offsetof(SystemProcessInformation, Threads) == (sizeof(void*) == 8 ? 256u : 184u),
-    "SystemProcessInformation::Threads offset drift");
-static_assert(
-    offsetof(SystemProcessInformation, UniqueProcessId) == (sizeof(void*) == 8 ? 80u : 68u),
-    "SystemProcessInformation::UniqueProcessId offset drift");
+static_assert(offsetof(SystemProcessInformation, Threads) == (sizeof(void*) == 8 ? 256u : 184u),
+              "SystemProcessInformation::Threads offset drift");
+static_assert(offsetof(SystemProcessInformation, UniqueProcessId) == (sizeof(void*) == 8 ? 80u : 68u),
+              "SystemProcessInformation::UniqueProcessId offset drift");
 
 }  // namespace vein::nt

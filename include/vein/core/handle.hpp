@@ -5,7 +5,8 @@
 #include <memory>
 #include <utility>
 
-namespace vein {
+namespace vein
+{
 
 struct HandleDeleter
 {

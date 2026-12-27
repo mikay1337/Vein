@@ -4,6 +4,8 @@
 #include <fstream>
 #include <system_error>
 
+#include "peview/pe.hpp"
+
 namespace vein
 {
 
@@ -17,12 +19,12 @@ auto to_vein_arch(Pe::Arch arch) -> Arch
 {
   switch (arch)
   {
-    case Pe::Arch::X32:
-      return Arch::X86;
-    case Pe::Arch::X64:
-      return Arch::X64;
-    default:
-      return Arch::Unknown;
+  case Pe::Arch::X32:
+    return Arch::X86;
+  case Pe::Arch::X64:
+    return Arch::X64;
+  default:
+    return Arch::Unknown;
   }
 }
 
@@ -59,8 +61,7 @@ auto Image::load_file(const std::filesystem::path& path) -> Result<Image>
   image.data_ = image.owned_;
 
   auto init_result = image.init();
-  return init_result ? Result<Image>::ok(std::move(image))
-                     : Result<Image>::err(init_result.error());
+  return init_result ? Result<Image>::ok(std::move(image)) : Result<Image>::err(init_result.error());
 }
 
 auto Image::from_memory(std::span<const std::uint8_t> data) -> Result<Image>
@@ -70,8 +71,7 @@ auto Image::from_memory(std::span<const std::uint8_t> data) -> Result<Image>
   image.data_ = image.owned_;
 
   auto init_result = image.init();
-  return init_result ? Result<Image>::ok(std::move(image))
-                     : Result<Image>::err(init_result.error());
+  return init_result ? Result<Image>::ok(std::move(image)) : Result<Image>::err(init_result.error());
 }
 
 auto Image::init() -> Result<void>
@@ -84,66 +84,64 @@ auto Image::init() -> Result<void>
 
   switch (arch_)
   {
-    case Arch::X86:
+  case Arch::X86: {
+    Pe::PeView<Pe::Arch::X32, Pe::ImgType::File> view{data_};
+    if (!view.valid())
+      return Result<void>::err(ErrorCode::InvalidImage, "invalid PE32 image");
+    const auto* opt = view.headers().opt();
+    const auto* nt = view.headers().nt();
+    image_base_ = opt->ImageBase;
+    size_of_image_ = opt->SizeOfImage;
+    size_of_headers_ = opt->SizeOfHeaders;
+    entry_point_rva_ = opt->AddressOfEntryPoint;
+    file_alignment_ = opt->FileAlignment;
+    section_alignment_ = opt->SectionAlignment;
+    is_dll_ = (nt->FileHeader.Characteristics & k_image_file_dll) != 0;
+    for (std::uint32_t i = 0; i < Pe::K_IMAGE_NUMBEROF_DIRECTORY_ENTRIES; ++i)
+      directories_[i] = DirectoryInfo{opt->DataDirectory[i].VirtualAddress, opt->DataDirectory[i].Size};
+    for (const auto& sec : view.sections())
     {
-      Pe::PeView<Pe::Arch::X32, Pe::ImgType::File> view{data_};
-      if (!view.valid())
-        return Result<void>::err(ErrorCode::InvalidImage, "invalid PE32 image");
-      const auto* opt = view.headers().opt();
-      const auto* nt = view.headers().nt();
-      image_base_ = opt->ImageBase;
-      size_of_image_ = opt->SizeOfImage;
-      size_of_headers_ = opt->SizeOfHeaders;
-      entry_point_rva_ = opt->AddressOfEntryPoint;
-      file_alignment_ = opt->FileAlignment;
-      section_alignment_ = opt->SectionAlignment;
-      is_dll_ = (nt->FileHeader.Characteristics & k_image_file_dll) != 0;
-      for (std::uint32_t i = 0; i < Pe::K_IMAGE_NUMBEROF_DIRECTORY_ENTRIES; ++i)
-        directories_[i] = DirectoryInfo{opt->DataDirectory[i].VirtualAddress, opt->DataDirectory[i].Size};
-      for (const auto& sec : view.sections())
-      {
-        SectionInfo info{};
-        std::memcpy(info.name, sec.Name, 8);
-        info.virtual_size = sec.Misc.VirtualSize;
-        info.virtual_address = sec.VirtualAddress;
-        info.raw_size = sec.SizeOfRawData;
-        info.raw_ptr = sec.PointerToRawData;
-        info.characteristics = sec.Characteristics;
-        sections_.push_back(info);
-      }
-      return Result<void>::ok();
+      SectionInfo info{};
+      std::memcpy(info.name, sec.Name, 8);
+      info.virtual_size = sec.Misc.VirtualSize;
+      info.virtual_address = sec.VirtualAddress;
+      info.raw_size = sec.SizeOfRawData;
+      info.raw_ptr = sec.PointerToRawData;
+      info.characteristics = sec.Characteristics;
+      sections_.push_back(info);
     }
-    case Arch::X64:
+    return Result<void>::ok();
+  }
+  case Arch::X64: {
+    Pe::PeView<Pe::Arch::X64, Pe::ImgType::File> view{data_};
+    if (!view.valid())
+      return Result<void>::err(ErrorCode::InvalidImage, "invalid PE32+ image");
+    const auto* opt = view.headers().opt();
+    const auto* nt = view.headers().nt();
+    image_base_ = opt->ImageBase;
+    size_of_image_ = opt->SizeOfImage;
+    size_of_headers_ = opt->SizeOfHeaders;
+    entry_point_rva_ = opt->AddressOfEntryPoint;
+    file_alignment_ = opt->FileAlignment;
+    section_alignment_ = opt->SectionAlignment;
+    is_dll_ = (nt->FileHeader.Characteristics & k_image_file_dll) != 0;
+    for (std::uint32_t i = 0; i < Pe::K_IMAGE_NUMBEROF_DIRECTORY_ENTRIES; ++i)
+      directories_[i] = DirectoryInfo{opt->DataDirectory[i].VirtualAddress, opt->DataDirectory[i].Size};
+    for (const auto& sec : view.sections())
     {
-      Pe::PeView<Pe::Arch::X64, Pe::ImgType::File> view{data_};
-      if (!view.valid())
-        return Result<void>::err(ErrorCode::InvalidImage, "invalid PE32+ image");
-      const auto* opt = view.headers().opt();
-      const auto* nt = view.headers().nt();
-      image_base_ = opt->ImageBase;
-      size_of_image_ = opt->SizeOfImage;
-      size_of_headers_ = opt->SizeOfHeaders;
-      entry_point_rva_ = opt->AddressOfEntryPoint;
-      file_alignment_ = opt->FileAlignment;
-      section_alignment_ = opt->SectionAlignment;
-      is_dll_ = (nt->FileHeader.Characteristics & k_image_file_dll) != 0;
-      for (std::uint32_t i = 0; i < Pe::K_IMAGE_NUMBEROF_DIRECTORY_ENTRIES; ++i)
-        directories_[i] = DirectoryInfo{opt->DataDirectory[i].VirtualAddress, opt->DataDirectory[i].Size};
-      for (const auto& sec : view.sections())
-      {
-        SectionInfo info{};
-        std::memcpy(info.name, sec.Name, 8);
-        info.virtual_size = sec.Misc.VirtualSize;
-        info.virtual_address = sec.VirtualAddress;
-        info.raw_size = sec.SizeOfRawData;
-        info.raw_ptr = sec.PointerToRawData;
-        info.characteristics = sec.Characteristics;
-        sections_.push_back(info);
-      }
-      return Result<void>::ok();
+      SectionInfo info{};
+      std::memcpy(info.name, sec.Name, 8);
+      info.virtual_size = sec.Misc.VirtualSize;
+      info.virtual_address = sec.VirtualAddress;
+      info.raw_size = sec.SizeOfRawData;
+      info.raw_ptr = sec.PointerToRawData;
+      info.characteristics = sec.Characteristics;
+      sections_.push_back(info);
     }
-    default:
-      return Result<void>::err(ErrorCode::InvalidImage, "unsupported arch");
+    return Result<void>::ok();
+  }
+  default:
+    return Result<void>::err(ErrorCode::InvalidImage, "unsupported arch");
   }
 }
 

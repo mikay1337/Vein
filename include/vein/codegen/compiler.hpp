@@ -81,15 +81,23 @@ class Compiler
       if (error == asmjit::Error::kOk)
       {
         error = err;
-        message = msg != nullptr ? msg
-                                 : ("asmjit error " + std::to_string(static_cast<std::uint32_t>(err)));
+        message = msg != nullptr ? msg : ("asmjit error " + std::to_string(static_cast<std::uint32_t>(err)));
       }
     }
   };
 
-  [[nodiscard]] auto assembler() noexcept -> Assembler& { return assembler_; }
-  [[nodiscard]] auto holder() noexcept -> asmjit::CodeHolder& { return holder_; }
-  [[nodiscard]] auto error() const noexcept -> const ErrorHandler& { return error_handler_; }
+  [[nodiscard]] auto assembler() noexcept -> Assembler&
+  {
+    return assembler_;
+  }
+  [[nodiscard]] auto holder() noexcept -> asmjit::CodeHolder&
+  {
+    return holder_;
+  }
+  [[nodiscard]] auto error() const noexcept -> const ErrorHandler&
+  {
+    return error_handler_;
+  }
 
   [[nodiscard]] auto has_error() const noexcept -> bool
   {
@@ -105,7 +113,10 @@ class Compiler
     return label;
   }
 
-  [[nodiscard]] auto new_label() -> asmjit::Label { return assembler_.new_label(); }
+  [[nodiscard]] auto new_label() -> asmjit::Label
+  {
+    return assembler_.new_label();
+  }
 
   template <std::size_t N>
   auto bind(const Symbol<N>& symbol) -> void
@@ -113,7 +124,10 @@ class Compiler
     assembler_.bind(new_label(symbol));
   }
 
-  auto bind(asmjit::Label label) -> void { assembler_.bind(label); }
+  auto bind(asmjit::Label label) -> void
+  {
+    assembler_.bind(label);
+  }
 
   template <std::size_t N>
   [[nodiscard]] auto get_symbol(const Symbol<N>& symbol) const -> std::optional<asmjit::Label>
@@ -200,8 +214,7 @@ class Compiler
   {
     if (has_error())
     {
-      return Result<BuiltShellcode>::err(ErrorCode::InternalError,
-                                         "asmjit error: " + error_handler_.message);
+      return Result<BuiltShellcode>::err(ErrorCode::InternalError, "asmjit error: " + error_handler_.message);
     }
 
     const asmjit::Error flatten_err = holder_.flatten();
@@ -265,14 +278,13 @@ class Compiler
   auto build_at_base(std::uint64_t base) -> Result<BuiltShellcode>
   {
     if (has_error())
-      return Result<BuiltShellcode>::err(ErrorCode::InternalError,
-                                          "asmjit error: " + error_handler_.message);
+      return Result<BuiltShellcode>::err(ErrorCode::InternalError, "asmjit error: " + error_handler_.message);
 
     const asmjit::Error flatten_err = holder_.flatten();
     if (flatten_err != asmjit::Error::kOk || has_error())
       return Result<BuiltShellcode>::err(ErrorCode::InternalError,
-                                          "asmjit flatten failed: " +
-                                              std::to_string(static_cast<std::uint32_t>(flatten_err)));
+                                         "asmjit flatten failed: " +
+                                             std::to_string(static_cast<std::uint32_t>(flatten_err)));
     if (holder_.has_unresolved_fixups())
     {
       (void)holder_.resolve_cross_section_fixups();

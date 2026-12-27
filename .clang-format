@@ -5,7 +5,9 @@
 Language: Cpp
 BasedOnStyle: LLVM
 
-Standard: c++20
+# clang-format has no `c++23` enumerator yet; `Latest` tracks the newest
+# standard it supports (C++23 with clang-format 22+).
+Standard: Latest
 ColumnLimit: 120
 IndentWidth: 2
 TabWidth: 2

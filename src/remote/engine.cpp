@@ -107,25 +107,25 @@ struct Impl
   struct Deployed
   {
     StubRegion region{};
-    std::uint32_t entry_offset{0};     // region offset of chosen entry
-    std::uint32_t context_offset{0};   // region offset of context block
+    std::uint32_t entry_offset{0};    // region offset of chosen entry
+    std::uint32_t context_offset{0};  // region offset of context block
   };
 
   static auto deploy(Process& process, const RemoteMemory& mem, ExecutionMethod method, std::uint64_t routine,
                      std::uint64_t argument, std::uint64_t original_address, std::uint32_t custom_entry_offset)
       -> Result<Deployed>
   {
-    return deploy_impl(process, mem, method, routine, argument, original_address, custom_entry_offset, nullptr,
-                       nullptr, std::string_view{});
+    return deploy_impl(process, mem, method, routine, argument, original_address, custom_entry_offset, nullptr, nullptr,
+                       std::string_view{});
   }
 
   // Injection deploy: same pipeline, but the routine/argument pair is
   // produced by `hook` after the region is allocated (hook may write its own
   // remote parameter block) and the entry is chosen by symbol name.
   static auto deploy_impl(Process& process, const RemoteMemory& mem, ExecutionMethod method, std::uint64_t routine,
-                          std::uint64_t argument, std::uint64_t original_address,
-                          std::uint32_t custom_entry_offset, detail::EmitFn* emit,
-                          RemoteExecutor::DeployHook* hook, std::string_view entry_symbol) -> Result<Deployed>
+                          std::uint64_t argument, std::uint64_t original_address, std::uint32_t custom_entry_offset,
+                          detail::EmitFn* emit, RemoteExecutor::DeployHook* hook, std::string_view entry_symbol)
+      -> Result<Deployed>
   {
     (void)process;
     auto layout_result = measure_with(emit);
@@ -137,9 +137,8 @@ struct Impl
     const std::size_t data_pages = align_up(layout.data_bytes == 0 ? kPageSize : layout.data_bytes, kPageSize);
     const std::size_t total = data_page + data_pages;
 
-    auto base_result = mem.requires_low_addresses()
-                           ? mem.allocate_low(total, PAGE_READWRITE)
-                           : mem.allocate(0, total, PAGE_READWRITE);
+    auto base_result =
+        mem.requires_low_addresses() ? mem.allocate_low(total, PAGE_READWRITE) : mem.allocate(0, total, PAGE_READWRITE);
     if (!base_result)
       return Result<Deployed>::err(base_result.error());
     const std::uintptr_t base = base_result.value();
@@ -179,14 +178,14 @@ struct Impl
         return fail(w.error());
     }
 
-    const std::uint32_t ctx_region_offset =
-        region_offset(layout.context_flat, layout.code_bytes, data_page);
+    const std::uint32_t ctx_region_offset = region_offset(layout.context_flat, layout.code_bytes, data_page);
     std::uint32_t entry_flat = 0;
     if (hook != nullptr)
     {
       const auto it = image.value().named_symbols.find(std::string(entry_symbol));
       if (it == image.value().named_symbols.end())
-        return fail(Error{ErrorCode::InternalError, "injection entry symbol not emitted: " + std::string(entry_symbol)});
+        return fail(
+            Error{ErrorCode::InternalError, "injection entry symbol not emitted: " + std::string(entry_symbol)});
       // Injection path: thread still enters via the execution thunk so
       // BasicExecution runs and the poll/free discipline holds. Entering
       // `entry_symbol` directly skips BasicExecution (state never flips,
@@ -196,10 +195,9 @@ struct Impl
     }
     else
     {
-      entry_flat = custom_entry_offset != 0
-                       ? custom_entry_offset
-                       : (method == ExecutionMethod::NtCreateThreadEx ? layout.nt_entry_flat
-                                                                       : layout.hijack_entry_flat);
+      entry_flat = custom_entry_offset != 0 ? custom_entry_offset
+                                            : (method == ExecutionMethod::NtCreateThreadEx ? layout.nt_entry_flat
+                                                                                           : layout.hijack_entry_flat);
     }
     const std::uint32_t entry_region_offset = region_offset(entry_flat, layout.code_bytes, data_page);
 
@@ -229,8 +227,7 @@ struct Impl
     if (auto p = patch_remote_context<Traits>(mem, region, ctx_region_offset,
                                               static_cast<typename Traits::Ptr>(final_routine),
                                               static_cast<typename Traits::Ptr>(final_argument),
-                                              static_cast<typename Traits::Ptr>(original_address),
-                                              entry_remote);
+                                              static_cast<typename Traits::Ptr>(original_address), entry_remote);
         !p)
       return fail(p.error());
 
@@ -359,9 +356,8 @@ struct Impl
 
     const std::uintptr_t entry = deployed.region.base + deployed.entry_offset;
     HANDLE thread = nullptr;
-    const nt::NtStatus status =
-        ntdll.create_thread_ex(&thread, THREAD_ALL_ACCESS, nullptr, process.handle(),
-                               reinterpret_cast<void*>(entry), nullptr, 0, 0, 0, 0, nullptr);
+    const nt::NtStatus status = ntdll.create_thread_ex(&thread, THREAD_ALL_ACCESS, nullptr, process.handle(),
+                                                       reinterpret_cast<void*>(entry), nullptr, 0, 0, 0, 0, nullptr);
     if (!nt::nt_success(status) || thread == nullptr)
       return Result<ExecutionOutcome>::err(nt::make_nt_error("NtCreateThreadEx failed", status));
 
@@ -378,9 +374,8 @@ struct Impl
     return outcome;
   }
 
-  static auto run_hijack(Process& process, const RemoteMemory& mem, const Deployed& deployed,
-                         std::uint64_t routine, std::uint64_t argument, const Options& options)
-      -> Result<ExecutionOutcome>
+  static auto run_hijack(Process& process, const RemoteMemory& mem, const Deployed& deployed, std::uint64_t routine,
+                         std::uint64_t argument, const Options& options) -> Result<ExecutionOutcome>
   {
     const std::uint32_t self_tid = ::GetCurrentThreadId();
     HANDLE thread = nullptr;
@@ -419,9 +414,9 @@ struct Impl
 
       for (const ThreadSnapshotInfo* candidate_info : ranked)
       {
-        HANDLE candidate = ::OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT |
-                                            THREAD_QUERY_INFORMATION,
-                                        FALSE, candidate_info->tid);
+        HANDLE candidate =
+            ::OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_QUERY_INFORMATION,
+                         FALSE, candidate_info->tid);
         if (candidate == nullptr)
           continue;
         const DWORD previous = ::SuspendThread(candidate);
@@ -467,8 +462,7 @@ struct Impl
     if (auto p = patch_remote_context<Traits>(mem, deployed.region, deployed.context_offset,
                                               static_cast<typename Traits::Ptr>(effective_routine),
                                               static_cast<typename Traits::Ptr>(effective_argument),
-                                              static_cast<typename Traits::Ptr>(original_ip),
-                                              entry_remote);
+                                              static_cast<typename Traits::Ptr>(original_ip), entry_remote);
         !p)
     {
       ::ResumeThread(thread);
@@ -512,8 +506,8 @@ struct Impl
     }
     ::CloseHandle(thread);
     if (!left)
-      return Result<ExecutionOutcome>::err(
-          ErrorCode::Timeout, "hijacked thread did not leave stub region (region intentionally leaked)");
+      return Result<ExecutionOutcome>::err(ErrorCode::Timeout,
+                                           "hijacked thread did not leave stub region (region intentionally leaked)");
     return outcome;
   }
 
@@ -534,15 +528,15 @@ struct Impl
 
   static auto execute_impl(Process& process, const RemoteMemory& mem, ExecutionMethod method, std::uint64_t routine,
                            std::uint64_t argument, const Options& options, std::uint32_t custom_entry_offset,
-                           detail::EmitFn* emit, RemoteExecutor::DeployHook* hook,
-                           std::string_view entry_symbol) -> Result<ExecutionOutcome>
+                           detail::EmitFn* emit, RemoteExecutor::DeployHook* hook, std::string_view entry_symbol)
+      -> Result<ExecutionOutcome>
   {
     // Hijack deploys with original_address=0 and patches it after picking
     // the victim (the poll loop reads the final value); thread-create has
     // no original address. Injection hooks resolve the real routine/argument
     // during deploy; hijack re-patches them when it picks the victim.
-    auto deployed_result = deploy_impl(process, mem, method, routine, argument, 0, custom_entry_offset, emit, hook,
-                                       entry_symbol);
+    auto deployed_result =
+        deploy_impl(process, mem, method, routine, argument, 0, custom_entry_offset, emit, hook, entry_symbol);
     if (!deployed_result)
       return Result<ExecutionOutcome>::err(deployed_result.error());
     const Deployed& deployed = deployed_result.value();
@@ -594,35 +588,35 @@ auto RemoteExecutor::execute(ExecutionMethod method, Arch target_arch, std::uint
 
   switch (target_arch)
   {
-    case Arch::X86:
-      return Impl<TraitsX86>::execute(process_, memory_, method, routine, argument, options, entry_offset);
-    case Arch::X64:
-      return Impl<TraitsX64>::execute(process_, memory_, method, routine, argument, options, entry_offset);
-    default:
-      return Result<ExecutionOutcome>::err(ErrorCode::ArchMismatch, "unknown target architecture");
+  case Arch::X86:
+    return Impl<TraitsX86>::execute(process_, memory_, method, routine, argument, options, entry_offset);
+  case Arch::X64:
+    return Impl<TraitsX64>::execute(process_, memory_, method, routine, argument, options, entry_offset);
+  default:
+    return Result<ExecutionOutcome>::err(ErrorCode::ArchMismatch, "unknown target architecture");
   }
 }
 
 namespace detail
 {
 
-auto execute_injection_impl(RemoteExecutor& executor, ExecutionMethod method, Arch target_arch,
-                            const Options& options, EmitFn&& emit, RemoteExecutor::DeployHook&& hook,
-                            std::string_view entry_symbol) -> Result<ExecutionOutcome>
+auto execute_injection_impl(RemoteExecutor& executor, ExecutionMethod method, Arch target_arch, const Options& options,
+                            EmitFn&& emit, RemoteExecutor::DeployHook&& hook, std::string_view entry_symbol)
+    -> Result<ExecutionOutcome>
 {
   if (method == ExecutionMethod::ThreadHijack && target_arch == Arch::X64 && !hijack_supported_on_this_host())
     return Result<ExecutionOutcome>::err(ErrorCode::UnsupportedCrossBitness,
                                          "ThreadHijack x86 host -> x64 target is unsupported");
   switch (target_arch)
   {
-    case Arch::X86:
-      return Impl<TraitsX86>::execute_injection(executor.process_handle_for_impl(), executor.memory_for_impl(),
-                                                method, options, emit, hook, entry_symbol);
-    case Arch::X64:
-      return Impl<TraitsX64>::execute_injection(executor.process_handle_for_impl(), executor.memory_for_impl(),
-                                                method, options, emit, hook, entry_symbol);
-    default:
-      return Result<ExecutionOutcome>::err(ErrorCode::ArchMismatch, "unknown target architecture");
+  case Arch::X86:
+    return Impl<TraitsX86>::execute_injection(executor.process_handle_for_impl(), executor.memory_for_impl(), method,
+                                              options, emit, hook, entry_symbol);
+  case Arch::X64:
+    return Impl<TraitsX64>::execute_injection(executor.process_handle_for_impl(), executor.memory_for_impl(), method,
+                                              options, emit, hook, entry_symbol);
+  default:
+    return Result<ExecutionOutcome>::err(ErrorCode::ArchMismatch, "unknown target architecture");
   }
 }
 

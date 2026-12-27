@@ -18,7 +18,7 @@
 #pragma once
 #include <cstdint>
 #include <cstring>
-#include <Windows.h>   // hanya untuk NTSTATUS/HeapAlloc di sisi dokumentasi
+#include <Windows.h>  // hanya untuk NTSTATUS/HeapAlloc di sisi dokumentasi
 
 namespace mm_translation
 {
@@ -31,21 +31,21 @@ struct TlsDir;
 template <>
 struct TlsDir<true>
 {
-  std::uint64_t start_raw;    // +0x00
-  std::uint64_t end_raw;      // +0x08
-  std::uint64_t address_index;// +0x10
-  std::uint64_t callbacks;    // +0x18
-  std::uint32_t size_zero;    // +0x20
+  std::uint64_t start_raw;      // +0x00
+  std::uint64_t end_raw;        // +0x08
+  std::uint64_t address_index;  // +0x10
+  std::uint64_t callbacks;      // +0x18
+  std::uint32_t size_zero;      // +0x20
 };
 
 template <>
 struct TlsDir<false>
 {
-  std::uint32_t start_raw;    // +0x00
-  std::uint32_t end_raw;      // +0x04
-  std::uint32_t address_index;// +0x08
-  std::uint32_t callbacks;    // +0x0C
-  std::uint32_t size_zero;    // +0x10
+  std::uint32_t start_raw;      // +0x00
+  std::uint32_t end_raw;        // +0x04
+  std::uint32_t address_index;  // +0x08
+  std::uint32_t callbacks;      // +0x0C
+  std::uint32_t size_zero;      // +0x10
 };
 
 // Subset ManualMapRequest yang dipakai stage ini (nama field = Req::*).
@@ -61,14 +61,14 @@ struct Request
   std::uint32_t tls_size;
 
   // jalur loader-owned (host yang mengisi; 0 = gate tidak cocok)
-  Ptr loader_entry;        // dummy LDR_DATA_TABLE_ENTRY
+  Ptr loader_entry;  // dummy LDR_DATA_TABLE_ENTRY
   Ptr loader_aux_base;
-  Ptr loader_gate;         // &LdrpHandleTlsData di ntdll
-  Ptr loader_tls_list;     // &LdrpTlsList
+  Ptr loader_gate;      // &LdrpHandleTlsData di ntdll
+  Ptr loader_tls_list;  // &LdrpTlsList
   Ptr loader_ntdll_base;
   Ptr loader_ntdll_size;
-  Ptr loader_prologue;     // 8 byte (x64) / 4 byte (x86) prolog terverifikasi
-  Ptr loader_state_slot;   // host-owned: != 0 -> loader_tls_owned
+  Ptr loader_prologue;    // 8 byte (x64) / 4 byte (x86) prolog terverifikasi
+  Ptr loader_state_slot;  // host-owned: != 0 -> loader_tls_owned
 
   // publish ke cleanup stage
   Ptr tls_block;
@@ -125,12 +125,12 @@ inline auto mm_tls_stage(Request<IsX64>& req) -> std::uintptr_t
   using Dir = TlsDir<IsX64>;
 
   // Lokal yang di asm tinggal di frame (rbp-0x90 dst). Di sini variabel biasa.
-  void*  block = nullptr;                 // -0x90 / -0x38
-  std::uint32_t idx = 0;                  // -0x70 / -0x28
-  Dir*   dir   = nullptr;                 // -0x88 / -0x34
-  std::size_t templ_size = 0;             // -0x1B0 / -0x6C
-  std::size_t total      = 0;             // -0x1B8 / -0x68
-  void** cb_cursor = nullptr;             // -0x80 / -0x30
+  void* block = nullptr;       // -0x90 / -0x38
+  std::uint32_t idx = 0;       // -0x70 / -0x28
+  Dir* dir = nullptr;          // -0x88 / -0x34
+  std::size_t templ_size = 0;  // -0x1B0 / -0x6C
+  std::size_t total = 0;       // -0x1B8 / -0x68
+  void** cb_cursor = nullptr;  // -0x80 / -0x30
 
   // ---- Bagian 0: skip cepat ---------------------------------------------
   //   block = 0; idx = 0;  if (req.tls_rva == 0) goto tls_done;
@@ -143,9 +143,9 @@ inline auto mm_tls_stage(Request<IsX64>& req) -> std::uintptr_t
     // 1a. gate in-target (host sudah memverifikasi build; ini verifikasi
     //     ulang di alamat runtime).
     Ptr entry = req.loader_entry;
-    Ptr gate  = req.loader_gate;
-    Ptr list  = req.loader_tls_list;
-    Ptr ntb   = req.loader_ntdll_base;
+    Ptr gate = req.loader_gate;
+    Ptr list = req.loader_tls_list;
+    Ptr ntb = req.loader_ntdll_base;
 
     if (!entry || !gate || !list || !ntb)
       goto manual_tls;
@@ -172,7 +172,7 @@ inline auto mm_tls_stage(Request<IsX64>& req) -> std::uintptr_t
     using HandleTlsDataFn = NTSTATUS(__stdcall*)(void* /*LDR_DATA_TABLE_ENTRY*/);
     auto handle_tls = reinterpret_cast<HandleTlsDataFn>(gate);
     const NTSTATUS status = handle_tls(reinterpret_cast<void*>(entry));
-    if (status < 0)              // asm: test eax,eax; js loader_fail
+    if (status < 0)  // asm: test eax,eax; js loader_fail
       goto loader_fail;
 
     // 1c. Telusuri LdrpTlsList mencari node yang ModuleEntry == dummy.
@@ -185,7 +185,7 @@ inline auto mm_tls_stage(Request<IsX64>& req) -> std::uintptr_t
           goto loader_fail;
         if (*reinterpret_cast<Ptr*>(node + T::tls_entry_module_offset) == entry)
           break;
-        node = *reinterpret_cast<std::uint8_t**>(node);          // Flink
+        node = *reinterpret_cast<std::uint8_t**>(node);  // Flink
       }
       // Detach: node tetap hidup (menyimpan index + salinan TLS dir) agar
       // thread BARU tetap dapat blok TLS; hanya pointer ke dummy yang dibuang
@@ -204,62 +204,59 @@ inline auto mm_tls_stage(Request<IsX64>& req) -> std::uintptr_t
     for (; cb_cursor != nullptr && *cb_cursor != nullptr; ++cb_cursor)
     {
       using TlsCallback = void(__stdcall*)(void*, std::uint32_t, void*);
-      reinterpret_cast<TlsCallback>(*cb_cursor)(
-          reinterpret_cast<void*>(req.image_base),
-          1u,      // DLL_PROCESS_ATTACH
-          nullptr);
+      reinterpret_cast<TlsCallback>(*cb_cursor)(reinterpret_cast<void*>(req.image_base),
+                                                1u,  // DLL_PROCESS_ATTACH
+                                                nullptr);
     }
     goto tls_done;
   }
 
   // ---- Bagian 2: jalur manual (fallback) --------------------------------
-manual_tls:
+manual_tls: {
+  dir = reinterpret_cast<Dir*>(req.image_base + req.tls_rva);
+
+  // templ = End - Start ; total = templ + SizeOfZeroFill
+  templ_size = static_cast<std::size_t>(dir->end_raw - dir->start_raw);
+  total = templ_size + dir->size_zero;
+  block = nullptr;
+
+  if (total != 0)
   {
-    dir = reinterpret_cast<Dir*>(req.image_base + req.tls_rva);
+    // heap = GetProcessHeap(); block = HeapAlloc(heap, 0, total)
+    // CATATAN: flags = 0 (bukan HEAP_ZERO_MEMORY) -> SizeOfZeroFill TIDAK
+    // dinolkan, persis seperti asm-nya.
+    HANDLE heap = ::GetProcessHeap();
+    block = ::HeapAlloc(heap, 0, total);
+    if (block == nullptr)  // asm: je tls_fail
+      goto tls_fail;
 
-    // templ = End - Start ; total = templ + SizeOfZeroFill
-    templ_size = static_cast<std::size_t>(dir->end_raw - dir->start_raw);
-    total      = templ_size + dir->size_zero;
-    block      = nullptr;
-
-    if (total != 0)
-    {
-      // heap = GetProcessHeap(); block = HeapAlloc(heap, 0, total)
-      // CATATAN: flags = 0 (bukan HEAP_ZERO_MEMORY) -> SizeOfZeroFill TIDAK
-      // dinolkan, persis seperti asm-nya.
-      HANDLE heap = ::GetProcessHeap();
-      block = ::HeapAlloc(heap, 0, total);
-      if (block == nullptr)          // asm: je tls_fail
-        goto tls_fail;
-
-      // memcpy(block, Start, templ) -> rep movsb (cld; F3 A4)
-      std::memcpy(block, reinterpret_cast<void*>(dir->start_raw), templ_size);
-    }
-
-    // Cari slot bebas pertama TEB.ThreadLocalStoragePointer[0..63].
-    {
-      void** slots = tls_slots<IsX64>();
-      for (idx = 0; idx < 64; ++idx)
-        if (slots[idx] == nullptr)
-          break;
-      if (idx == 64)                 // asm: jae slot_fail
-        goto tls_fail;
-
-      // *AddressOfIndex = idx ; slots[idx] = block
-      *reinterpret_cast<std::uint32_t*>(dir->address_index) = idx;
-      slots[idx] = block;
-    }
-
-    // Callback: cb(base, DLL_PROCESS_ATTACH, nullptr) sampai entri NULL.
-    cb_cursor = reinterpret_cast<void**>(dir->callbacks);
-    for (; cb_cursor != nullptr && *cb_cursor != nullptr; ++cb_cursor)
-    {
-      using TlsCallback = void(__stdcall*)(void*, std::uint32_t, void*);
-      reinterpret_cast<TlsCallback>(*cb_cursor)(
-          reinterpret_cast<void*>(req.image_base), 1u, nullptr);
-    }
-    goto tls_done;
+    // memcpy(block, Start, templ) -> rep movsb (cld; F3 A4)
+    std::memcpy(block, reinterpret_cast<void*>(dir->start_raw), templ_size);
   }
+
+  // Cari slot bebas pertama TEB.ThreadLocalStoragePointer[0..63].
+  {
+    void** slots = tls_slots<IsX64>();
+    for (idx = 0; idx < 64; ++idx)
+      if (slots[idx] == nullptr)
+        break;
+    if (idx == 64)  // asm: jae slot_fail
+      goto tls_fail;
+
+    // *AddressOfIndex = idx ; slots[idx] = block
+    *reinterpret_cast<std::uint32_t*>(dir->address_index) = idx;
+    slots[idx] = block;
+  }
+
+  // Callback: cb(base, DLL_PROCESS_ATTACH, nullptr) sampai entri NULL.
+  cb_cursor = reinterpret_cast<void**>(dir->callbacks);
+  for (; cb_cursor != nullptr && *cb_cursor != nullptr; ++cb_cursor)
+  {
+    using TlsCallback = void(__stdcall*)(void*, std::uint32_t, void*);
+    reinterpret_cast<TlsCallback>(*cb_cursor)(reinterpret_cast<void*>(req.image_base), 1u, nullptr);
+  }
+  goto tls_done;
+}
 
 loader_fail:
   // asm: `loader_fail: jmp manual_tls` (identik secara perilaku).

@@ -19,18 +19,15 @@ struct Ntdll
   using NtQuerySystemInformationFn = NtStatus(__stdcall*)(ULONG, void*, ULONG, ULONG*);
   using NtReadVirtualMemoryFn = NtStatus(__stdcall*)(HANDLE, const void*, void*, SIZE_T, SIZE_T*);
   using NtWriteVirtualMemoryFn = NtStatus(__stdcall*)(HANDLE, void*, const void*, SIZE_T, SIZE_T*);
-  using NtAllocateVirtualMemoryFn =
-      NtStatus(__stdcall*)(HANDLE, PVOID*, ULONG_PTR, PSIZE_T, ULONG, ULONG);
-  using NtProtectVirtualMemoryFn =
-      NtStatus(__stdcall*)(HANDLE, PVOID*, PSIZE_T, ULONG, PULONG);
+  using NtAllocateVirtualMemoryFn = NtStatus(__stdcall*)(HANDLE, PVOID*, ULONG_PTR, PSIZE_T, ULONG, ULONG);
+  using NtProtectVirtualMemoryFn = NtStatus(__stdcall*)(HANDLE, PVOID*, PSIZE_T, ULONG, PULONG);
   using NtFreeVirtualMemoryFn = NtStatus(__stdcall*)(HANDLE, PVOID*, PSIZE_T, ULONG);
-  using NtCreateThreadExFn = NtStatus(__stdcall*)(PHANDLE, ACCESS_MASK, PVOID, HANDLE, PVOID, PVOID, ULONG,
-                                                  SIZE_T, SIZE_T, SIZE_T, PVOID);
+  using NtCreateThreadExFn = NtStatus(__stdcall*)(PHANDLE, ACCESS_MASK, PVOID, HANDLE, PVOID, PVOID, ULONG, SIZE_T,
+                                                  SIZE_T, SIZE_T, PVOID);
   using NtOpenProcessFn = NtStatus(__stdcall*)(PHANDLE, ACCESS_MASK, void*);  // POBJECT_ATTRIBUTES*
-  using NtCreateSectionFn = NtStatus(__stdcall*)(PHANDLE, ACCESS_MASK, void*, PLARGE_INTEGER, ULONG, ULONG,
-                                                 HANDLE);
-  using NtMapViewOfSectionFn = NtStatus(__stdcall*)(HANDLE, HANDLE, PVOID*, ULONG_PTR, SIZE_T, PLARGE_INTEGER,
-                                                   PSIZE_T, ULONG, ULONG, ULONG);
+  using NtCreateSectionFn = NtStatus(__stdcall*)(PHANDLE, ACCESS_MASK, void*, PLARGE_INTEGER, ULONG, ULONG, HANDLE);
+  using NtMapViewOfSectionFn = NtStatus(__stdcall*)(HANDLE, HANDLE, PVOID*, ULONG_PTR, SIZE_T, PLARGE_INTEGER, PSIZE_T,
+                                                    ULONG, ULONG, ULONG);
   using NtUnmapViewOfSectionFn = NtStatus(__stdcall*)(HANDLE, PVOID);
   using NtQueryInformationProcessFn = NtStatus(__stdcall*)(HANDLE, ULONG, void*, ULONG, ULONG*);
 
@@ -49,13 +46,19 @@ struct Ntdll
   NtUnmapViewOfSectionFn unmap_view_of_section{nullptr};
   NtQueryInformationProcessFn query_information_process{nullptr};
 
-  bool valid() const noexcept { return module != nullptr; }
+  bool valid() const noexcept
+  {
+    return module != nullptr;
+  }
 };
 
 // Dynamically resolves ntdll functions (cached process-wide).
 auto get_ntdll() -> const Ntdll&;
 
-inline auto nt_success(NtStatus status) noexcept -> bool { return status >= 0; }
+inline auto nt_success(NtStatus status) noexcept -> bool
+{
+  return status >= 0;
+}
 
 inline auto make_nt_error(std::string message, NtStatus status) -> Error
 {

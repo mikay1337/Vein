@@ -5,11 +5,11 @@ namespace vein::nt
 
 namespace
 {
-  template <class T>
-  auto resolve(HMODULE module, const char* name) -> T
-  {
-    return reinterpret_cast<T>(::GetProcAddress(module, name));
-  }
+template <class T>
+auto resolve(HMODULE module, const char* name) -> T
+{
+  return reinterpret_cast<T>(::GetProcAddress(module, name));
+}
 }  // namespace
 
 auto get_ntdll() -> const Ntdll&
@@ -19,10 +19,12 @@ auto get_ntdll() -> const Ntdll&
     ntdll.module = ::GetModuleHandleW(L"ntdll.dll");
     if (ntdll.module != nullptr)
     {
-      ntdll.query_system_information = resolve<Ntdll::NtQuerySystemInformationFn>(ntdll.module, "NtQuerySystemInformation");
+      ntdll.query_system_information =
+          resolve<Ntdll::NtQuerySystemInformationFn>(ntdll.module, "NtQuerySystemInformation");
       ntdll.read_virtual_memory = resolve<Ntdll::NtReadVirtualMemoryFn>(ntdll.module, "NtReadVirtualMemory");
       ntdll.write_virtual_memory = resolve<Ntdll::NtWriteVirtualMemoryFn>(ntdll.module, "NtWriteVirtualMemory");
-      ntdll.allocate_virtual_memory = resolve<Ntdll::NtAllocateVirtualMemoryFn>(ntdll.module, "NtAllocateVirtualMemory");
+      ntdll.allocate_virtual_memory =
+          resolve<Ntdll::NtAllocateVirtualMemoryFn>(ntdll.module, "NtAllocateVirtualMemory");
       ntdll.protect_virtual_memory = resolve<Ntdll::NtProtectVirtualMemoryFn>(ntdll.module, "NtProtectVirtualMemory");
       ntdll.free_virtual_memory = resolve<Ntdll::NtFreeVirtualMemoryFn>(ntdll.module, "NtFreeVirtualMemory");
       ntdll.create_thread_ex = resolve<Ntdll::NtCreateThreadExFn>(ntdll.module, "NtCreateThreadEx");

@@ -1,8 +1,8 @@
 # PRD — Vein
 
-**Status:** v1 selesai (M0-M6); M7 selesai; M8 ditunda (`docs/M8-NOTES.md`); M9 selesai (M9.0-M9.8 + backlog C1-C8, lihat `docs/M9.md`)
+**Status:** v1 selesai (M0-M6); M7 selesai; M8 ditunda (`docs/M8-NOTES.md`); M9 selesai (M9.0-M9.8 + C1-C8 dan audit follow-up, lihat `docs/M9.md`)
 **Branch:** `dev`
-**Tanggal:** 2026-12-18
+**Tanggal:** 2026-12-27
 **Referensi:** kode legacy `Injector/` (hanya ada di branch `main`; tidak lagi
 ada di branch pengembangan)
 
@@ -21,13 +21,13 @@ eksekusi (`NtCreateThreadEx`, `ThreadHijack`) dengan perbaikan menyeluruh pada b
 lifetime, kode generasi, penanganan error, dan portabilitas arsitektur yang ditemukan
 di kode lama.
 
-Fitur tambahan direncanakan sebagai perluasan post-v1 (FR-12 s.d. FR-14, milestone
-M7–M9): varian injeksi berbasis loader (`LoadLibraryExW`, `LdrLoadDll`,
-`LdrpLoadDll`, `LdrpLoadDllInternal`), metode eksekusi shellcode tambahan
-(`SetWindowsHookEx`, `QueueUserAPC`, `KernelCallback`, `FakeVEH`), dan fitur
-ManualMap tambahan (section mapping, loader lock, shift image, clean data
-directories, TLS loader-owned, SEH x86). Fitur-fitur ini **belum
-diimplementasikan**; status implementasi saat ini tercatat di §14a–§14c.
+Fitur post-v1 (FR-12 s.d. FR-14, milestone M7–M9) mencakup varian injeksi
+berbasis loader, metode eksekusi shellcode tambahan, dan fitur ManualMap.
+Statusnya berbeda per fitur: `LdrLoadDll` (dan `LoadLibraryX` yang kini
+memanggil `LoadLibraryExW` dengan `load_flags`) serta fitur ManualMap M9
+selesai; `LdrpLoadDll`/`LdrpLoadDllInternal` tetap `Unsupported`; metode
+eksekusi tambahan M8 ditunda. Status rinci tercatat di §14a–§14c dan
+`docs/M8-NOTES.md`.
 
 ### 1.1 Tujuan
 
@@ -52,7 +52,7 @@ diimplementasikan**; status implementasi saat ini tercatat di §14a–§14c.
   penerimaan v1 (§7).
 - Dukungan Linux/macOS atau arsitektur ARM/ARM64.
 - ThreadHijack dari host x86 ke target x64 (tidak didukung, lihat §5.2).
-- API C (v1 hanya C++20).
+- API C (v1 hanya C++23).
 
 ---
 
@@ -92,7 +92,7 @@ Analisis kode legacy menghasilkan temuan berikut yang menjadi dasar kebutuhan Ve
   maupun cross-arch) dan menerima hasil/hasil error yang jelas.
 - **Peneliti keamanan/internal** yang memerlukan manual mapping tanpa memanggil
   `LoadLibrary` target.
-- **Pipeline otomatis** yang memerlukan library statis standalone di proyek C++20
+- **Pipeline otomatis** yang memerlukan library statis standalone di proyek C++23
   dengan build CMake.
 
 Use case utama:
@@ -123,7 +123,7 @@ Use case utama:
 
 ### 4.2 FR-2 Parser PE
 
-Vein memakai `peview` dari `thirdparty/pepdb` (header `peview/pe.hpp`,
+Vein memakai `peview` dari `pepdb` (header `peview/pe.hpp`,
 `namespace Pe`) sebagai satu-satunya PE parser, dipakai host-side. `vein::Image`
 membungkus buffer + `Pe::PeView<Arch::X32|X64, ImgType::File>` (arch eksplisit
 per target, bukan `Arch::Native`) dan melakukan validasi ketat sebelum view
@@ -172,12 +172,15 @@ dipakai.
 
 ### 4.6 FR-6 Metode injeksi: `LoadLibraryX`
 
-- Menyuntikkan stub yang memanggil `LoadLibraryExW(path, nullptr, 0)` di target.
-- Path file di-embed ke data shellcode (UTF-16, null-terminated).
+- Menyuntikkan stub yang memanggil `kernel32!LoadLibraryExW(path, nullptr, load_flags)`
+  di target; `Options::load_flags` (bitmask `LoadLibraryFlag`) memilih flag
+  `LOAD_LIBRARY_*`, default 0.
+- Path file ditulis ke buffer remote UTF-16 (null-terminated), tidak di-embed.
 - Mengembalikan `HMODULE` hasil di `InjectionResult`.
 
-> **Status:** terimplementasi di v1 (M4). Varian loader lain direncanakan di
-> FR-12.
+> **Status:** terimplementasi (M4; memakai `LoadLibraryExW` sejak M7 dan
+> `InjectionType::LoadLibraryExW` yang terpisah dihapus). Varian loader lain
+> direncanakan di FR-12.
 
 ### 4.7 FR-7 Metode injeksi: `ManualMap`
 
@@ -271,8 +274,7 @@ struct InjectionOptions {
   std::chrono::milliseconds timeout{5000};
   std::uintptr_t user_data{0};   // lpReserved DllMain(DLL_PROCESS_ATTACH)
   OptionsType options{0};        // 0 == kDefaultManualMapOptions
-  std::uint32_t load_flags{0};   // LoadLibraryExW dwFlags
-  std::uint32_t image_shift{0};  // ManualMap base shift
+  std::uint32_t load_flags{0};   // LoadLibraryX -> LoadLibraryExW dwFlags
   LogFn log{};                   // callback log user-defined (host-side)
   void* log_context{nullptr};
   // kompatibilitas: dllmain_reserved, flags
@@ -295,7 +297,6 @@ struct InjectionParam {
   std::uintptr_t user_data{0};
   OptionsType options{0};
   std::uint32_t load_flags{0};
-  std::uint32_t image_shift{0};
   LogFn log{};
   void* log_context{nullptr};
   std::uintptr_t dllmain_reserved{0};
@@ -304,25 +305,34 @@ struct InjectionParam {
 
 Result<InjectionResult> inject(const InjectionParam& param);
 
-// Nilai tambahan FR-12/FR-13 (post-v1, belum terimplementasi):
-//   InjectionType: LoadLibraryExW, LdrLoadDll, LdrpLoadDll,
-//                  LdrpLoadDllInternal
+// Nilai tambahan FR-12/FR-13 (post-v1):
+//   InjectionType: LdrLoadDll (terimplementasi), LdrpLoadDll,
+//                  LdrpLoadDllInternal (sengaja Unsupported)
 //   ExecutionType: SetWindowsHookEx, QueueUserAPC, KernelCallback, FakeVEH
 
-Result<InjectionResult> inject(std::uint32_t pid,
-                               const Image& image,
-                               InjectionType method,
-                               ExecutionType executor,
-                               const InjectionOptions& options = {});
-
-Result<InjectionResult> inject(Process& process,
-                               const Image& image,
-                               InjectionType method,
-                               ExecutionType executor,
-                               const InjectionOptions& options = {});
+class InjectionBuilder {
+public:
+  InjectionBuilder& pid(std::uint32_t);
+  InjectionBuilder& process(Process&);
+  InjectionBuilder& image(const Image&);
+  InjectionBuilder& method(InjectionType);
+  InjectionBuilder& execution_type(ExecutionType);
+  InjectionBuilder& timeout(std::chrono::milliseconds);
+  InjectionBuilder& user_data(std::uintptr_t);
+  InjectionBuilder& options(OptionsType);
+  InjectionBuilder& load_flags(std::uint32_t);
+  InjectionBuilder& log(LogFn, void* context = nullptr);
+  Result<InjectionResult> inject() const;
+};
 
 } // namespace vein
 ```
+
+Public invocation has two styles: `InjectionParam` with `vein::inject(param)`,
+or the fluent `InjectionBuilder`. Positional injection overloads have been
+removed. `ManualMapOptions::ShiftModuleBase` is opt-in and omitted from the
+default options; when enabled, Vein chooses a system-RNG, 64 KiB-aligned shift
+between 64 KiB and 16 MiB. The caller cannot provide a numeric shift.
 
 - `vein/vein.hpp` sebagai single public include.
 - Engine internal templated (`Engine<TraitsX86>`, `Engine<TraitsX64>`) dengan
@@ -338,7 +348,6 @@ dan tetap menolak ketidakcocokan arsitektur dengan `ArchMismatch`.
 
 | Metode | Rencana | Catatan / prasyarat |
 |---|---|---|
-| `LoadLibraryExW` | Loader publik kernel32 dengan flag eksplisit (`LOAD_LIBRARY_SEARCH_SYSTEM32`, `DONT_RESOLVE_DLL_REFERENCES`, `LOAD_LIBRARY_AS_DATAFILE`, …) yang dapat dipilih pemanggil | Paling portabel; path ditulis ke buffer remote. Merupakan perluasan FR-6, bukan metode baru yang berdiri sendiri |
 | `LdrLoadDll` | Export ntdll `LdrLoadDll(SearchPath, DllCharacteristics, ModuleFileName, &BaseAddress)` dipanggil in-target via resolver FR-5 | Butuh `UNICODE_STRING` + `PWSTR` remote yang divalidasi; status `NTSTATUS` dilaporkan di `Error.nt_status` |
 | `LdrpLoadDll` | Fungsi internal ntdll (tidak diekspor), dilokalisasi per-build lewat scan ntdll target | Signature/RVA berubah antar build Windows; harus digate pada TimeDateStamp ntdll target dengan fallback/error eksplisit — tidak boleh menebak alamat |
 | `LdrpLoadDllInternal` | Jalur internal terdalam ntdll yang dipakai `LdrpLoadDll` | Paling rapuh (undocumented, signature berubah); hanya bila signature terverifikasi, fallback wajib |
@@ -403,7 +412,7 @@ berlebih.
 
 ### 5.1 Platform & build
 
-- Windows 10/11, MSVC (C++20, `/W4`, `/permissive-`), CMake.
+- Windows 10/11, MSVC (C++23, `/W4`, `/permissive-`), CMake.
 - Dua konfigurasi build host: **Win32 (x86)** dan **x64**.
 - Dependency: Windows SDK, ntdll (resolusi dinamis/definisi minimal sendiri),
   `asmjit` (versi dipin via FetchContent/CMake).
@@ -521,9 +530,9 @@ Keputusan kunci:
 | M4 | Injeksi: LoadLibraryX + seluruh tahap ManualMap + rollback; parser PE32/PE32+ | Integration test injeksi |
 | M5 | Facade publik, options, dokumentasi | API `vein::inject` stabil |
 | M6 | Hardening: stress test, failure-path test, dokumentasi akhir | Kriteria penerimaan terpenuhi |
-| M7 | Metode injeksi loader: `LoadLibraryExW` (flag), `LdrLoadDll`; internal `LdrpLoadDll`/`LdrpLoadDllInternal` ter-gate | Integration test loader |
+| M7 | Metode injeksi loader: `LoadLibraryX` memanggil `LoadLibraryExW` dengan `load_flags`, `LdrLoadDll`; internal `LdrpLoadDll`/`LdrpLoadDllInternal` ter-gate | Integration test loader |
 | M8 | Metode eksekusi tambahan: `QueueUserAPC`, `SetWindowsHookEx`, `KernelCallback`, `FakeVEH` — **ditunda** (WIP di branch `wip/m8-execution-methods`, lihat `docs/M8-NOTES.md`) | Integration test eksekusi baru |
-| M9 | Fitur ManualMap tambahan: section mapping, loader lock, shift image, clean data directories, TLS loader-owned (jalur sukses + rollback), SEH x86 - **selesai (M9.0-M9.8 + C1-C8)** | Integration test ManualMap lanjutan |
+| M9 | Fitur ManualMap tambahan: section mapping, loader lock, shift image, clean data directories, TLS loader-owned (jalur sukses + rollback), SEH x86, retry-safe release dan cleanup error-path - **selesai (M9.0-M9.8 + C1-C8 + audit follow-up)** | Integration test ManualMap lanjutan; x64/x86 ctest 7/7 |
 
 ---
 
@@ -539,7 +548,7 @@ Keputusan kunci:
 | API internal ntdll (`LdrpLoadDll`, `LdrpLoadDllInternal`, `LdrpHandleTlsData`) berubah antar build Windows | RVA/signature salah → crash target | Resolusi simbol dari PDB target + validasi prologue in-target (fallback: tabel exact-build TimeDateStamp); fallback manual/error eksplisit; tidak pernah menebak alamat |
 | Metode eksekusi non-thread (`SetWindowsHookEx`, `KernelCallback`, `FakeVEH`) bergantung GUI-thread / undocumented callback / exception terpicu | Hang, proses target mati, atau stub UAF | Prasyarat terverifikasi sebelum trigger; timeout + quarantine (tidak free) pada keraguan; uji terisolasi per metode |
 | Clean data directories / shift image menyentuh citra setelah DllMain | Merusak IAT/tabel exception yang sudah terdaftar | Jalankan setelah Protect; jangan sentuh direktori yang masih direferensikan runtime; verifikasi fixture |
-| Rollback TLS loader-owned setelah `LdrpHandleTlsData` berhasil | Dangling pointer di `PEB->Ldr`/`LdrpTlsList` atau double-free; `LdrpTlsList` bertambah satu node per injeksi | **Teratasi (M9 C2/C3)**: rollback lewat `LdrpReleaseTlsEntry` yang terverifikasi; bila gate tidak tersedia, hasil loader-owned tetap tidak boleh di-release dan kegagalan pasca-TLS me-leak eksplisit |
+| Rollback TLS loader-owned setelah `LdrpHandleTlsData` berhasil | Dangling pointer di `PEB->Ldr`/`LdrpTlsList` atau double-free; `LdrpTlsList` bertambah satu node per injeksi | **Teratasi (M9 C2/C3)**: rollback lewat `LdrpReleaseTlsEntry` yang terverifikasi; bila rollback gate tidak tersedia, release ditolak tanpa unmap citra. `release_image` mencatat progres dan aman di-retry setelah kegagalan parsial |
 
 ---
 
@@ -564,10 +573,12 @@ Keputusan kunci:
   `vein::inject` mengembalikan `ErrorCode::Unsupported` setelah validasi.
 - **Status v1 akhir (M6):** seluruh scope v1 selesai (M0–M6). Fitur post-v1
   FR-12 s.d. FR-14 (M7–M9) ditambahkan kemudian; lihat §4.12–§4.14.
-- **Status M7 (loader variants):** `LoadLibraryExW` (flag `load_flags`
-  `LoadLibraryFlag`, validasi bit tak dikenal → `InvalidArgument`) dan
-  `LdrLoadDll` (UNICODE_STRING dibangun in-target, NTSTATUS via slot,
-  base via result slot) terimplementasi di x86/x64 dengan case `loader` di
+- **Status M7 (loader variants):** `LoadLibraryX` memanggil
+  `kernel32!LoadLibraryExW(path, NULL, Options::load_flags)` (bitmask
+  `LoadLibraryFlag`, validasi bit tak dikenal → `InvalidArgument`;
+  `InjectionType::LoadLibraryExW` terpisah dihapus) dan `LdrLoadDll`
+  (UNICODE_STRING dibangun in-target, NTSTATUS via slot, base via result slot)
+  terimplementasi di x86/x64 dengan case `loader` di
   `vein_manual_map_test`. `LdrpLoadDll`/`LdrpLoadDllInternal` sengaja
   `Unsupported` — entry point tidak diekspor dan resolver scan per-build
   (gate TimeDateStamp) belum ada; alamat tidak pernah ditebak. Bug x86
@@ -620,13 +631,15 @@ Keputusan kunci:
   section raw di VirtualAddress); semua pencarian memakai koordinat identitas
   `rva_to_mapped_offset`. Stub ManualMap mempertahankan IAT/TLS writable;
   `Protect` per-section dijalankan host setelah stub sukses.
-- TLS: stub menginstal blok hanya di slot thread injeksi, menjalankan
+- TLS (status historis M4): stub awalnya hanya menginstal blok di slot thread
+  injeksi, menjalankan
   callback + `DllMain`, lalu membersihkan slot dan `HeapFree` sebelum return
   (slot yang tertinggal membuat loader membebaskan blok dua kali ->
   `0xC0000374`). Keterbatasan yang sama seperti legacy: TLS citra termap
-  hanya dijamin selama injeksi itu sendiri. Jalur loader-owned
-  (`LdrpHandleTlsData`) ditunda sebagai hardening lanjutan (butuh entry
-  ter-link ke loader list, RVA exact-build, tidak menjalankan callback).
+  hanya dijamin selama injeksi itu sendiri pada saat M4. M9 menambahkan jalur
+  loader-owned (`LdrpHandleTlsData`) yang digate PDB/prologue dengan fallback
+  TLS manual; rollback memakai `LdrpReleaseTlsEntry` terverifikasi. Detail
+  aktual dan batasan gate ada di `docs/M9.md`.
 - Bug x86 yang diperbaiki selama M4:
   - Frame x86 `FindModuleByName`/`FindExport` menimpa callee-saved regs
     ter-push (`[ebp-4/-8]` = saved ebx/esi) dengan local -> locals digeser

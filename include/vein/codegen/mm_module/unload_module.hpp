@@ -19,8 +19,9 @@
 //   2. FreeLibrary(module) for each recorded module, last-in first-out.
 //
 // It never frees a module the target already had: only LoadLibraryW returns
-// are recorded. Both lists are consumed in place (count decremented before the
-// call), so a partial failure can be retried without double-freeing.
+// are recorded. Both lists are consumed in place, but the count is decremented
+// only after the target call succeeds, so a failed FreeLibrary leaves the entry
+// in place for a retry without double-freeing.
 //
 // Contract: same entry convention as every stage (x64 rcx / x86 [ebp+8] =
 // request pointer). Returns 1 when everything was undone, 0 otherwise; the
@@ -114,13 +115,16 @@ struct MmUnloadModule
       a.mov(x86::eax, x86::dword_ptr(x86::r13));
       a.test(x86::eax, x86::eax);
       a.je(done);
-      a.dec(x86::eax);
-      a.mov(x86::dword_ptr(x86::r13), x86::eax);  // commit before the call
-      a.mov(x86::rcx, x86::ptr(x86::r13, x86::rax, 3, static_cast<std::int32_t>(kUnloadImportsOff)));
+      // The count is only decremented after FreeLibrary succeeds: a failed call
+      // leaves the HMODULE recorded for a retry.
+      a.mov(x86::rcx, x86::ptr(x86::r13, x86::rax, 3, static_cast<std::int32_t>(kUnloadImportsOff) - 8));
       a.mov(x86::r11, x86::qword_ptr(x86::rbp, -0x1B8));
       frame.call_plain(x86::r11);
       a.test(x86::eax, x86::eax);
       a.je(failed);
+      a.mov(x86::eax, x86::dword_ptr(x86::r13));
+      a.dec(x86::eax);
+      a.mov(x86::dword_ptr(x86::r13), x86::eax);
       a.jmp(loop);
     }
     else
@@ -158,13 +162,16 @@ struct MmUnloadModule
       a.mov(x86::ecx, x86::dword_ptr(x86::ebx));
       a.test(x86::ecx, x86::ecx);
       a.je(done);
-      a.dec(x86::ecx);
-      a.mov(x86::dword_ptr(x86::ebx), x86::ecx);  // commit before the call
-      a.mov(x86::ecx, x86::dword_ptr(x86::ebx, x86::ecx, 3, static_cast<std::int32_t>(kUnloadImportsOff)));
+      // The count is only decremented after FreeLibrary succeeds: a failed call
+      // leaves the HMODULE recorded for a retry.
+      a.mov(x86::ecx, x86::dword_ptr(x86::ebx, x86::ecx, 3, static_cast<std::int32_t>(kUnloadImportsOff) - 8));
       a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x118));
       frame.call1(x86::eax, x86::ecx);
       a.test(x86::eax, x86::eax);
       a.je(failed);
+      a.mov(x86::ecx, x86::dword_ptr(x86::ebx));
+      a.dec(x86::ecx);
+      a.mov(x86::dword_ptr(x86::ebx), x86::ecx);
       a.jmp(loop);
     }
 

@@ -1,0 +1,17 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+
+if(@VEIN_BUILD_STATIC@)
+  find_dependency(asmjit CONFIG)
+  find_dependency(peview CONFIG)
+  if(@VEIN_ENABLE_PEPDB@)
+    find_dependency(pdbview CONFIG)
+  endif()
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/veinTargets.cmake")
+if(TARGET vein::static AND NOT TARGET vein::vein)
+  add_library(vein::vein ALIAS vein::static)
+endif()
+check_required_components(vein)

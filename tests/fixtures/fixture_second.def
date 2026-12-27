@@ -1,0 +1,3 @@
+; Undecorated export for the second native CLI metadata fixture DLL.
+EXPORTS
+    second_marker_value

@@ -7,7 +7,7 @@ namespace vein
 
 namespace
 {
-  using IsWow64Process2Fn = BOOL(WINAPI*)(HANDLE, USHORT*, USHORT*);
+using IsWow64Process2Fn = BOOL(WINAPI*)(HANDLE, USHORT*, USHORT*);
 }  // namespace
 
 auto process_arch(HANDLE handle) -> Arch
@@ -15,8 +15,8 @@ auto process_arch(HANDLE handle) -> Arch
   if (handle == nullptr)
     return Arch::Unknown;
 
-  if (auto* fn = reinterpret_cast<IsWow64Process2Fn>(
-          ::GetProcAddress(::GetModuleHandleW(L"kernel32.dll"), "IsWow64Process2")))
+  if (auto* fn =
+          reinterpret_cast<IsWow64Process2Fn>(::GetProcAddress(::GetModuleHandleW(L"kernel32.dll"), "IsWow64Process2")))
   {
     USHORT process_machine = 0;
     USHORT native_machine = 0;
@@ -57,8 +57,8 @@ auto Process::open(std::uint32_t pid, std::uint32_t access) -> Result<Process>
 
   if (access == 0)
   {
-    access = PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION |
-             PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_SUSPEND_RESUME;
+    access = PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION | PROCESS_VM_READ |
+             PROCESS_VM_WRITE | PROCESS_SUSPEND_RESUME;
   }
 
   HANDLE handle = ::OpenProcess(access, FALSE, pid);

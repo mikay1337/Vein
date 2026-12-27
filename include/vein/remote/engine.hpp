@@ -51,8 +51,7 @@ enum class ExecutionMethod : std::uint8_t
 class RemoteExecutor
 {
  public:
-  explicit RemoteExecutor(Process& process) noexcept
-      : process_(process), memory_(process)
+  explicit RemoteExecutor(Process& process) noexcept : process_(process), memory_(process)
   {
   }
 
@@ -100,8 +99,14 @@ class RemoteExecutor
                          DeployHook&& hook, std::string_view entry_symbol) -> Result<ExecutionOutcome>;
 
   // Internal: used by detail::execute_injection_impl in engine.cpp.
-  [[nodiscard]] auto process_handle_for_impl() -> Process& { return process_; }
-  [[nodiscard]] auto memory_for_impl() const -> const RemoteMemory& { return memory_; }
+  [[nodiscard]] auto process_handle_for_impl() -> Process&
+  {
+    return process_;
+  }
+  [[nodiscard]] auto memory_for_impl() const -> const RemoteMemory&
+  {
+    return memory_;
+  }
 
  private:
   Process& process_;

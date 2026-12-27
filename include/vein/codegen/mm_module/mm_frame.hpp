@@ -121,8 +121,8 @@ void load_teb_self(Compiler<Traits>& cc)
   auto& a = cc.assembler();
   namespace x86 = asmjit::x86;
   constexpr std::uint32_t k_self_offset = Traits::is_x64 ? 0x30 : 0x18;
-  auto mem = asmjit::x86::Mem(static_cast<std::uint64_t>(k_self_offset),
-                              static_cast<std::uint32_t>(Traits::pointer_size));
+  auto mem =
+      asmjit::x86::Mem(static_cast<std::uint64_t>(k_self_offset), static_cast<std::uint32_t>(Traits::pointer_size));
   if constexpr (Traits::is_x64)
   {
     mem.set_segment(asmjit::x86::gs);
@@ -148,16 +148,31 @@ class MmEmit
   static constexpr std::uint32_t kFrameSize = Traits::is_x64 ? 0x220 : 0x180;
 
   MmEmit(Compiler<Traits>& cc, asmjit::Label find_module, asmjit::Label get_proc)
-      : cc_(cc), a_(cc.assembler()), find_module_(find_module), get_proc_(get_proc)
+      : cc_(cc),
+        a_(cc.assembler()),
+        find_module_(find_module),
+        get_proc_(get_proc)
   {
     epilogue_ = a_.new_label();
     fail_epilogue_ = a_.new_label();
   }
 
-  [[nodiscard]] auto assembler() -> asmjit::x86::Assembler& { return a_; }
-  [[nodiscard]] auto epilogue() const -> asmjit::Label { return epilogue_; }
-  [[nodiscard]] auto find_module() const -> asmjit::Label { return find_module_; }
-  [[nodiscard]] auto get_proc() const -> asmjit::Label { return get_proc_; }
+  [[nodiscard]] auto assembler() -> asmjit::x86::Assembler&
+  {
+    return a_;
+  }
+  [[nodiscard]] auto epilogue() const -> asmjit::Label
+  {
+    return epilogue_;
+  }
+  [[nodiscard]] auto find_module() const -> asmjit::Label
+  {
+    return find_module_;
+  }
+  [[nodiscard]] auto get_proc() const -> asmjit::Label
+  {
+    return get_proc_;
+  }
 
   // Binds the stage entry label and emits the standard prologue; the request
   // argument then lives at [rbp+kReqSlot] ([ebp+kReqSlot] on x86).
@@ -207,8 +222,7 @@ class MmEmit
       a_.mov(x86::rax, x86::ptr(x86::rax, static_cast<std::int32_t>(Req::context)));
       a_.test(x86::rax, x86::rax);
       a_.je(skip1);
-      a_.mov(x86::dword_ptr(x86::rax, static_cast<std::int32_t>(ctx_nt_status(true))),
-            asmjit::Imm(ntstatus));
+      a_.mov(x86::dword_ptr(x86::rax, static_cast<std::int32_t>(ctx_nt_status(true))), asmjit::Imm(ntstatus));
       a_.bind(skip1);
       a_.mov(x86::rax, x86::qword_ptr(x86::rbp, kReqSlot));
       a_.mov(x86::rdx, x86::ptr(x86::rax, static_cast<std::int32_t>(Req::status_slot)));
@@ -224,8 +238,7 @@ class MmEmit
       a_.mov(x86::eax, x86::dword_ptr(x86::eax, static_cast<std::int32_t>(Req::context)));
       a_.test(x86::eax, x86::eax);
       a_.je(skip1);
-      a_.mov(x86::dword_ptr(x86::eax, static_cast<std::int32_t>(ctx_nt_status(false))),
-            asmjit::Imm(ntstatus));
+      a_.mov(x86::dword_ptr(x86::eax, static_cast<std::int32_t>(ctx_nt_status(false))), asmjit::Imm(ntstatus));
       a_.bind(skip1);
       a_.mov(x86::eax, x86::dword_ptr(x86::ebp, kReqSlot));
       a_.mov(x86::eax, x86::dword_ptr(x86::eax, static_cast<std::int32_t>(Req::status_slot)));
@@ -250,7 +263,7 @@ class MmEmit
       a_.test(x86::rax, x86::rax);
       a_.je(skip);
       a_.mov(x86::dword_ptr(x86::rax, static_cast<std::int32_t>(kCtxStage)),
-            asmjit::Imm(static_cast<std::int32_t>(stage)));
+             asmjit::Imm(static_cast<std::int32_t>(stage)));
       a_.bind(skip);
     }
     else
@@ -260,7 +273,7 @@ class MmEmit
       a_.test(x86::eax, x86::eax);
       a_.je(skip);
       a_.mov(x86::dword_ptr(x86::eax, static_cast<std::int32_t>(kCtxStage)),
-            asmjit::Imm(static_cast<std::int32_t>(stage)));
+             asmjit::Imm(static_cast<std::int32_t>(stage)));
       a_.bind(skip);
     }
   }

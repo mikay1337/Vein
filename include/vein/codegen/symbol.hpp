@@ -30,7 +30,10 @@ struct Symbol
     }
   }
 
-  [[nodiscard]] constexpr auto value() const noexcept -> SymbolId { return id; }
+  [[nodiscard]] constexpr auto value() const noexcept -> SymbolId
+  {
+    return id;
+  }
   [[nodiscard]] constexpr auto text() const noexcept -> std::string_view
   {
     // Name is NUL-terminated by the literal; strip it.

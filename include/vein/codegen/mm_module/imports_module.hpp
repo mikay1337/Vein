@@ -227,19 +227,19 @@ struct MmImportsModule
 
         a.bind(ordinal_path);
         a.and_(x86::rax, asmjit::Imm(0xFFFF));
-        a.mov(x86::r14, x86::rax);  // ordinal
+        a.mov(x86::r14, x86::rax);                         // ordinal
         a.mov(x86::rcx, x86::qword_ptr(x86::rbp, -0x68));  // dll base
         a.mov(x86::eax, x86::dword_ptr(x86::rcx, 0x3C));
-        a.lea(x86::rdx, x86::ptr(x86::rcx, x86::rax));  // NT headers
-        a.lea(x86::rdx, x86::ptr(x86::rdx, 24 + 112));  // PE32+ export entry
-        a.mov(x86::eax, x86::dword_ptr(x86::rdx, 0));   // export RVA
-        a.mov(x86::r8d, x86::dword_ptr(x86::rdx, 4));   // export size
-        a.mov(x86::r9, x86::rax);                       // exp_rva
-        a.lea(x86::rdx, x86::ptr(x86::rcx, x86::rax));  // export dir
-        a.mov(x86::eax, x86::dword_ptr(x86::rdx, 16));  // Base
-        a.sub(x86::r14, x86::rax);                      // index = ord - Base
-        a.mov(x86::eax, x86::dword_ptr(x86::rdx, 28));  // funcs RVA
-        a.lea(x86::rdx, x86::ptr(x86::rcx, x86::rax));  // funcs[]
+        a.lea(x86::rdx, x86::ptr(x86::rcx, x86::rax));           // NT headers
+        a.lea(x86::rdx, x86::ptr(x86::rdx, 24 + 112));           // PE32+ export entry
+        a.mov(x86::eax, x86::dword_ptr(x86::rdx, 0));            // export RVA
+        a.mov(x86::r8d, x86::dword_ptr(x86::rdx, 4));            // export size
+        a.mov(x86::r9, x86::rax);                                // exp_rva
+        a.lea(x86::rdx, x86::ptr(x86::rcx, x86::rax));           // export dir
+        a.mov(x86::eax, x86::dword_ptr(x86::rdx, 16));           // Base
+        a.sub(x86::r14, x86::rax);                               // index = ord - Base
+        a.mov(x86::eax, x86::dword_ptr(x86::rdx, 28));           // funcs RVA
+        a.lea(x86::rdx, x86::ptr(x86::rcx, x86::rax));           // funcs[]
         a.mov(x86::eax, x86::dword_ptr(x86::rdx, x86::r14, 2));  // fn RVA
         a.test(x86::eax, x86::eax);
         a.je(proc_fail);
@@ -543,20 +543,20 @@ struct MmImportsModule
         a.mov(x86::dword_ptr(x86::ebp, -0x2C), x86::eax);  // ordinal
         a.mov(x86::ecx, x86::dword_ptr(x86::ebp, -0x24));  // dll base
         a.mov(x86::eax, x86::dword_ptr(x86::ecx, 0x3C));
-        a.lea(x86::edx, x86::ptr(x86::ecx, x86::eax));  // NT headers
-        a.lea(x86::edx, x86::ptr(x86::edx, 24 + 96));   // PE32 export entry
-        a.mov(x86::eax, x86::dword_ptr(x86::edx, 0));   // export RVA
+        a.lea(x86::edx, x86::ptr(x86::ecx, x86::eax));     // NT headers
+        a.lea(x86::edx, x86::ptr(x86::edx, 24 + 96));      // PE32 export entry
+        a.mov(x86::eax, x86::dword_ptr(x86::edx, 0));      // export RVA
         a.mov(x86::dword_ptr(x86::ebp, -0x40), x86::eax);  // exp_rva
-        a.mov(x86::eax, x86::dword_ptr(x86::edx, 4));   // export size
+        a.mov(x86::eax, x86::dword_ptr(x86::edx, 4));      // export size
         a.mov(x86::dword_ptr(x86::ebp, -0x44), x86::eax);  // exp_size
         a.mov(x86::eax, x86::dword_ptr(x86::ebp, -0x40));
-        a.lea(x86::edx, x86::ptr(x86::ecx, x86::eax));  // export dir
-        a.mov(x86::eax, x86::dword_ptr(x86::edx, 16));  // Base
-        a.mov(x86::esi, x86::dword_ptr(x86::ebp, -0x24));  // dll base (keep)
-        a.mov(x86::ecx, x86::dword_ptr(x86::ebp, -0x2C));  // ordinal
-        a.sub(x86::ecx, x86::eax);  // index
-        a.mov(x86::eax, x86::dword_ptr(x86::edx, 28));  // funcs RVA
-        a.lea(x86::edx, x86::ptr(x86::esi, x86::eax));  // funcs[]
+        a.lea(x86::edx, x86::ptr(x86::ecx, x86::eax));           // export dir
+        a.mov(x86::eax, x86::dword_ptr(x86::edx, 16));           // Base
+        a.mov(x86::esi, x86::dword_ptr(x86::ebp, -0x24));        // dll base (keep)
+        a.mov(x86::ecx, x86::dword_ptr(x86::ebp, -0x2C));        // ordinal
+        a.sub(x86::ecx, x86::eax);                               // index
+        a.mov(x86::eax, x86::dword_ptr(x86::edx, 28));           // funcs RVA
+        a.lea(x86::edx, x86::ptr(x86::esi, x86::eax));           // funcs[]
         a.mov(x86::eax, x86::dword_ptr(x86::edx, x86::ecx, 2));  // fn RVA
         a.test(x86::eax, x86::eax);
         a.je(proc_fail);

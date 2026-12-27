@@ -46,18 +46,18 @@ struct ManualMapRequest
   std::uint32_t reloc_size{0};
   std::uint32_t import_rva{0};  // normal imports directory RVA (0 == none)
   std::uint32_t import_size{0};
-  std::uint32_t delay_rva{0};   // delay imports directory RVA (0 == none)
+  std::uint32_t delay_rva{0};  // delay imports directory RVA (0 == none)
   std::uint32_t delay_size{0};
   std::uint32_t exception_rva{0};  // .pdata directory RVA (0 == none; x64 only)
   std::uint32_t exception_size{0};
-  std::uint32_t tls_rva{0};     // TLS directory RVA (0 == none)
+  std::uint32_t tls_rva{0};  // TLS directory RVA (0 == none)
   std::uint32_t tls_size{0};
-  Ptr cookie_va{0};             // absolute mapped VA of __security_cookie (0 == none)
-  Ptr entry_rva_or_abs{0};      // AddressOfEntryPoint as RVA (host stores RVA)
-  Ptr reserved{0};              // lpReserved for DllMain
-  Ptr context_ptr{0};           // ExecutionContext (stage/nt_status writeback)
-  Ptr dllmain_result{0};        // DllMain BOOL on success
-  Ptr status_slot{0};           // == context_ptr + 0x30 (nt_status), precomputed
+  Ptr cookie_va{0};         // absolute mapped VA of __security_cookie (0 == none)
+  Ptr entry_rva_or_abs{0};  // AddressOfEntryPoint as RVA (host stores RVA)
+  Ptr reserved{0};          // lpReserved for DllMain
+  Ptr context_ptr{0};       // ExecutionContext (stage/nt_status writeback)
+  Ptr dllmain_result{0};    // DllMain BOOL on success
+  Ptr status_slot{0};       // == context_ptr + 0x30 (nt_status), precomputed
   // M10 option bitmask (vein::OptionsType). Read in-target for the only toggle
   // the host cannot express by zeroing a request field: RunUnderLdrLock.
   std::uint32_t option_bits{0};
@@ -66,13 +66,13 @@ struct ManualMapRequest
   // Dummy LDR_DATA_TABLE_ENTRY lives in a host-owned remote block. It is NOT
   // linked into PEB->Ldr; the stub passes it to LdrpHandleTlsData and then
   // nulls the loader's LDRP_TLS_ENTRY.ModuleEntry so the block can be freed.
-  Ptr loader_entry{0};          // &dummy entry (0 == loader TLS unavailable)
-  Ptr loader_aux_base{0};       // dummy entry block base (freed after detach)
-  Ptr loader_aux_size{0};       // auxiliary block size
-  Ptr loader_tls_gate{0};       // gated &LdrpHandleTlsData in target (0 == none)
-  Ptr loader_state_slot{0};     // host-owned u64: 1 == loader TLS node detach done
-  Ptr loader_ntdll_base{0};     // target ntdll base (in-target gate range check)
-  Ptr loader_ntdll_size{0};     // target ntdll SizeOfImage
+  Ptr loader_entry{0};               // &dummy entry (0 == loader TLS unavailable)
+  Ptr loader_aux_base{0};            // dummy entry block base (freed after detach)
+  Ptr loader_aux_size{0};            // auxiliary block size
+  Ptr loader_tls_gate{0};            // gated &LdrpHandleTlsData in target (0 == none)
+  Ptr loader_state_slot{0};          // host-owned u64: 1 == loader TLS node detach done
+  Ptr loader_ntdll_base{0};          // target ntdll base (in-target gate range check)
+  Ptr loader_ntdll_size{0};          // target ntdll SizeOfImage
   std::uint64_t loader_prologue{0};  // first 8 prologue bytes of LdrpHandleTlsData
   // Gated &LdrpTlsList in the target: the stub walks it to detach the dummy
   // LDR_DATA_TABLE_ENTRY pointer from the loader's LDRP_TLS_ENTRY.
@@ -84,11 +84,11 @@ struct ManualMapRequest
   // the manual TLS block/index (installed by the TLS stage, released by the
   // cleanup stage) and the loader-lock cookie/held flag/unlock function
   // (taken by the loader-lock stage, released by every stage epilogue).
-  Ptr tls_block{0};          // HeapAlloc'd manual TLS block (0 == none)
-  Ptr tls_index{0};          // TLS slot index the block was installed at
-  Ptr loader_lock_held{0};   // 1 == LdrLockLoaderLock succeeded
-  Ptr loader_lock_cookie{0}; // cookie returned by LdrLockLoaderLock
-  Ptr loader_unlock_fn{0};   // resolved LdrUnlockLoaderLock
+  Ptr tls_block{0};           // HeapAlloc'd manual TLS block (0 == none)
+  Ptr tls_index{0};           // TLS slot index the block was installed at
+  Ptr loader_lock_held{0};    // 1 == LdrLockLoaderLock succeeded
+  Ptr loader_lock_cookie{0};  // cookie returned by LdrLockLoaderLock
+  Ptr loader_unlock_fn{0};    // resolved LdrUnlockLoaderLock
 
   // --- M9 C3 rollback (append-only after the cross-stage fields) ---
   // Gated &LdrpReleaseTlsEntry in the target (0 == no rollback). The stub
@@ -199,6 +199,5 @@ static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_release_prologue) == 
 static_assert(offsetof(ManualMapRequest<TraitsX86>, loader_release_slot) == 0xA0, "x86 req release slot");
 static_assert(offsetof(ManualMapRequest<TraitsX86>, import_rollback_slot) == 0xA4, "x86 req import rollback");
 static_assert(sizeof(ManualMapRequest<TraitsX86>) == 0xA8, "x86 req size");
-
 
 }  // namespace vein::codegen

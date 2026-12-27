@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "vein/core/result.hpp"
+#include "vein/export.hpp"
 
 namespace vein
 {
@@ -37,15 +38,24 @@ class ProcessesSnapshot
  public:
   ProcessesSnapshot() = default;
 
-  static auto capture() -> Result<ProcessesSnapshot>;
+  VEIN_API static auto capture() -> Result<ProcessesSnapshot>;
 
-  [[nodiscard]] auto entries() const noexcept -> const std::vector<ProcessSnapshotInfo>& { return entries_; }
-  [[nodiscard]] auto size() const noexcept -> std::size_t { return entries_.size(); }
-  [[nodiscard]] auto empty() const noexcept -> bool { return entries_.empty(); }
+  [[nodiscard]] auto entries() const noexcept -> const std::vector<ProcessSnapshotInfo>&
+  {
+    return entries_;
+  }
+  [[nodiscard]] auto size() const noexcept -> std::size_t
+  {
+    return entries_.size();
+  }
+  [[nodiscard]] auto empty() const noexcept -> bool
+  {
+    return entries_.empty();
+  }
 
-  [[nodiscard]] auto find_process(std::uint32_t pid) const noexcept -> const ProcessSnapshotInfo*;
+  [[nodiscard]] VEIN_API auto find_process(std::uint32_t pid) const noexcept -> const ProcessSnapshotInfo*;
   // Case-insensitive exact match on image name (e.g. L"notepad.exe").
-  [[nodiscard]] auto find_process_by_name(std::wstring_view name) const noexcept -> const ProcessSnapshotInfo*;
+  [[nodiscard]] VEIN_API auto find_process_by_name(std::wstring_view name) const noexcept -> const ProcessSnapshotInfo*;
 
  private:
   std::vector<ProcessSnapshotInfo> entries_{};

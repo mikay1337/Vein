@@ -12,10 +12,10 @@
 #include <Windows.h>
 
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <print>
 #include <string>
 #include <vector>
 
@@ -28,17 +28,59 @@
 namespace
 {
 
+// Test-only migration adapters route legacy-shaped test cases through the
+// aggregate request API; these overloads are not part of the library header.
+auto inject_test(vein::Process& process, const vein::Image& image, vein::InjectionType method,
+                 vein::ExecutionType executor, const vein::Options& options = {}) -> vein::Result<vein::InjectionResult>
+{
+  vein::InjectionParam param{
+      .process = &process,
+      .image = image,
+      .method = method,
+      .execution_type = executor,
+      .timeout = options.timeout,
+      .user_data = options.user_data,
+      .options = options.options,
+      .load_flags = options.load_flags,
+      .log = options.log,
+      .log_context = options.log_context,
+      .dllmain_reserved = options.dllmain_reserved,
+      .flags = options.flags,
+  };
+  return vein::inject(param);
+}
+
+auto inject_test(std::uint32_t pid, const vein::Image& image, vein::InjectionType method, vein::ExecutionType executor,
+                 const vein::Options& options = {}) -> vein::Result<vein::InjectionResult>
+{
+  vein::InjectionParam param{
+      .pid = pid,
+      .image = image,
+      .method = method,
+      .execution_type = executor,
+      .timeout = options.timeout,
+      .user_data = options.user_data,
+      .options = options.options,
+      .load_flags = options.load_flags,
+      .log = options.log,
+      .log_context = options.log_context,
+      .dllmain_reserved = options.dllmain_reserved,
+      .flags = options.flags,
+  };
+  return vein::inject(param);
+}
+
 int g_failures = 0;
 
 void check(bool cond, const char* what)
 {
   if (cond)
   {
-    std::printf("  [ok] %s\n", what);
+    std::println("  [ok] {}", what);
   }
   else
   {
-    std::printf("  [FAIL] %s\n", what);
+    std::println("  [FAIL] {}", what);
     ++g_failures;
   }
 }
@@ -118,7 +160,7 @@ bool region_rwx(std::uintptr_t base, std::size_t size)
 
 void test_stress(vein::Process& self, int iterations)
 {
-  std::printf("[stress] ManualMap x%d into self\n", iterations);
+  std::println("[stress] ManualMap x{} into self", iterations);
   const auto path = exe_dir() / "vein_fixture_native.dll";
   auto img = vein::Image::load_file(path);
   if (!img)
@@ -136,11 +178,10 @@ void test_stress(vein::Process& self, int iterations)
   int loader_owned = 0;
   for (int i = 0; i < iterations; ++i)
   {
-    auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap,
-                            vein::ExecutionType::NtCreateThreadEx);
+    auto res = inject_test(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
     if (!res)
     {
-      std::printf("    iter %d FAILED: %s\n", i, res.error().message.c_str());
+      std::println("    iter {} FAILED: {}", i, res.error().message);
       break;
     }
     ++ok_count;
@@ -156,32 +197,32 @@ void test_stress(vein::Process& self, int iterations)
     else if (res.value().loader_tls_owned)
     {
       ++rollback_failed;
-      std::printf("    iter %d rollback failed: %s\n", i, rel.error().message.c_str());
+      std::println("    iter {} rollback failed: {}", i, rel.error().message);
     }
   }
   check(ok_count == iterations, "stress iterations all succeeded");
   check(rollback_failed == 0, "every loader-owned result rolled back");
   check(released == iterations, "every stress result is released");
   if (loader_owned > 0)
-    std::printf("    loader-owned TLS results: %d (released after rollback)\n", loader_owned);
+    std::println("    loader-owned TLS results: {} (released after rollback)", loader_owned);
   const DWORD handles_after = handle_count();
-  std::printf("    handles before=%lu after=%lu\n", handles_before, handles_after);
+  std::println("    handles before={} after={}", handles_before, handles_after);
   check(handles_after <= handles_before + 4, "no handle leak beyond transient noise");
   const int tls_after = tls_node_count(tls_head);
   if (tls_before >= 0)
   {
-    std::printf("    LdrpTlsList nodes before=%d after=%d\n", tls_before, tls_after);
+    std::println("    LdrpTlsList nodes before={} after={}", tls_before, tls_after);
     check(tls_after == tls_before, "no loader TLS node leak after stress");
   }
   else
   {
-    std::printf("    note: LdrpTlsList unavailable, TLS node leak not measured\n");
+    std::println("    note: LdrpTlsList unavailable, TLS node leak not measured");
   }
 }
 
 void test_failures(vein::Process& self)
 {
-  std::printf("[failures] invalid inputs fail cleanly\n");
+  std::println("[failures] invalid inputs fail cleanly");
   const auto path = exe_dir() / "vein_fixture_native.dll";
   auto img = vein::Image::load_file(path);
   check(img.success(), "fixture image loads");
@@ -190,19 +231,19 @@ void test_failures(vein::Process& self)
 
   // pid 0 (host-side validation, no target access).
   {
-    auto res = vein::inject(0u, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
+    auto res = inject_test(0u, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
     check(!res.success(), "pid 0 rejected");
   }
   // Nonexistent pid (OpenProcess must fail, not crash).
   {
-    auto res = vein::inject(0x7FFFFFFFu, img.value(), vein::InjectionType::ManualMap,
-                            vein::ExecutionType::NtCreateThreadEx);
+    auto res =
+        inject_test(0x7FFFFFFFu, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
     check(!res.success(), "nonexistent pid rejected");
   }
   // Empty / default-constructed image.
   {
     const vein::Image empty;
-    auto res = vein::inject(self, empty, vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
+    auto res = inject_test(self, empty, vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
     check(!res.success() && res.error().code == vein::ErrorCode::InvalidImage, "empty image rejected");
   }
   // Non-DLL image: the test exe itself (an EXE) must be rejected.
@@ -212,8 +253,7 @@ void test_failures(vein::Process& self)
     check(exe.success(), "exe image loads for parse");
     if (exe)
     {
-      auto res = vein::inject(self, exe.value(), vein::InjectionType::ManualMap,
-                              vein::ExecutionType::NtCreateThreadEx);
+      auto res = inject_test(self, exe.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
       check(!res.success() && res.error().code == vein::ErrorCode::InvalidImage, "non-DLL (EXE) image rejected");
     }
   }
@@ -232,7 +272,7 @@ void test_failures(vein::Process& self)
       auto bad = vein::Image::from_memory(bytes.first(cut));
       if (bad.success())
       {
-        std::printf("    truncation to %zu bytes unexpectedly accepted\n", cut);
+        std::println("    truncation to {} bytes unexpectedly accepted", cut);
         all_rejected = false;
       }
     }
@@ -260,14 +300,14 @@ void test_failures(vein::Process& self)
 
 void test_rwx_residue(vein::Process& self)
 {
-  std::printf("[rwx] no RWX residue after ManualMap\n");
+  std::println("[rwx] no RWX residue after ManualMap");
   const auto path = exe_dir() / "vein_fixture_native.dll";
   auto img = vein::Image::load_file(path);
   check(img.success(), "fixture image loads");
   if (!img)
     return;
 
-  auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
+  auto res = inject_test(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
   check(res.success(), "ManualMap succeeds");
   if (!res)
     return;
@@ -304,7 +344,7 @@ int main(int argc, char** argv)
   auto self = vein::Process::open(::GetCurrentProcessId());
   if (!self)
   {
-    std::printf("FAIL: self process open failed\n");
+    std::println("FAIL: self process open failed");
     return 1;
   }
 
@@ -315,6 +355,9 @@ int main(int argc, char** argv)
   if (only == "rwx" || only == "all")
     test_rwx_residue(self.value());
 
-  std::printf(g_failures == 0 ? "hardening_test: PASS\n" : "hardening_test: FAIL (%d)\n", g_failures);
+  if (g_failures == 0)
+    std::println("hardening_test: PASS");
+  else
+    std::println("hardening_test: FAIL ({})", g_failures);
   return g_failures == 0 ? 0 : 1;
 }

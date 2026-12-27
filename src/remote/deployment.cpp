@@ -19,8 +19,8 @@ auto Deployment::free_region(HANDLE process_handle, const StubRegion& region) ->
   (void)ntdll.free_virtual_memory(process_handle, &base, &size, MEM_RELEASE);
 }
 
-auto deploy_stub(const RemoteMemory& mem, const std::vector<std::uint8_t>& code,
-                 const std::vector<std::uint8_t>& data, bool low) -> Result<StubRegion>
+auto deploy_stub(const RemoteMemory& mem, const std::vector<std::uint8_t>& code, const std::vector<std::uint8_t>& data,
+                 bool low) -> Result<StubRegion>
 {
   StubRegion region{};
   region.code_bytes = code.size();
