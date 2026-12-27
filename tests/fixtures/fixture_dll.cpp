@@ -147,6 +147,13 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
     g_self_addr = reinterpret_cast<std::uint64_t>(instance);
     g_dllmain_reserved = reinterpret_cast<std::uintptr_t>(reserved);
     g_dllmain_tag = 0xD11A11u;
+    MessageBoxA(nullptr, "DLL_PROCESS_ATTACH", "Test", 0);
   }
+  else if (reason == DLL_PROCESS_DETACH)
+    MessageBoxA(nullptr, "DLL_PROCESS_DETACH", "Test", 0);
+  else if (reason == DLL_THREAD_ATTACH)
+    MessageBoxA(nullptr, "DLL_THREAD_ATTACH", "Test", 0);
+  else if (reason == DLL_THREAD_DETACH)
+    MessageBoxA(nullptr, "DLL_THREAD_DETACH", "Test", 0);
   return TRUE;
 }

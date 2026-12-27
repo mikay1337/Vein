@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <string_view>
@@ -7,6 +8,7 @@
 #include "vein/core/arch.hpp"
 #include "vein/core/options.hpp"
 #include "vein/core/result.hpp"
+#include "vein/export.hpp"
 #include "vein/pe/image.hpp"
 #include "vein/process/process.hpp"
 
@@ -83,8 +85,8 @@ struct InjectionResult
   std::size_t remote_alloc_size{0};
   // Appended in M9: allocation kind for ManualMap results (LoadLibraryX and
   // loader variants report PrivateAllocation diagnostics for their freed
-  // path/slot buffers). `image_base_or_module` may be remote_alloc_base +
-  // image_shift for shifted images.
+  // path/slot buffers). `image_base_or_module` may be above `remote_alloc_base`
+  // when Vein's optional base shift is enabled.
   RemoteAllocKind remote_alloc_kind{RemoteAllocKind::PrivateAllocation};
   // Appended in M9.6: true when ManualMap installed TLS through the target
   // loader (dummy LDR_DATA_TABLE_ENTRY + gated LdrpHandleTlsData; the stub
@@ -98,7 +100,7 @@ struct InjectionResult
   //     no aux block (`remote_loader_aux_base` / `remote_loader_aux_size` == 0;
   //     the address would be dangling).
   //   * PrivateAllocation: embedded tail of the image allocation at
-  //     `remote_alloc_base + image_shift + round_up(SizeOfImage, 0x1000)`,
+  //     `remote_alloc_base + Vein-selected shift + round_up(SizeOfImage, 0x1000)`,
   //     with `remote_alloc_size` including the tail; it stays inside the
   //     resident image allocation and is reported in `remote_loader_aux_*`.
   bool loader_tls_owned{false};
@@ -155,6 +157,12 @@ struct InjectionResult
   bool loader_tls_unlinked{false};
   bool loader_aux_freed{false};
   bool released{false};
+  // Appended for caller-owned ManualMap metadata tracking: page-aligned tail
+  // of the private image allocation reserved by
+  // InjectionOptions::manual_map_metadata_bytes. Zero when none was requested
+  // (or for non-private allocations). Freed together with the image.
+  std::uintptr_t metadata_base{0};
+  std::size_t metadata_size{0};
 };
 
 // Releases the ManualMap image described by `result` (NtUnmapViewOfSection
@@ -164,7 +172,7 @@ struct InjectionResult
 // steps that completed, so calling release_image again (after a failure or
 // after success) is safe: completed steps are skipped and the final unmap is
 // not repeated.
-Result<void> release_image(Process& process, InjectionResult& result);
+VEIN_API Result<void> release_image(Process& process, InjectionResult& result);
 
 namespace detail
 {
@@ -188,9 +196,9 @@ struct NoPidTag
 //   auto result = vein::inject(param);
 //
 // The option fields (`timeout`, `user_data`, `options`, `load_flags`,
-// `image_shift`, `log`, `log_context`) are the same set as `InjectionOptions`
-// and are forwarded verbatim; `using Options = InjectionOptions` still exists
-// for the positional overload below. `image` is stored by value (Image's copy
+// `log`, `log_context`) are the same set as `InjectionOptions`
+// and are forwarded verbatim; `using Options = InjectionOptions` remains as
+// the options payload type. `image` is stored by value (Image's copy
 // constructor deep-copies the file bytes), so the param may outlive the
 // Result<Image> it was built from.
 // ---------------------------------------------------------------------------
@@ -215,10 +223,10 @@ struct InjectionParam
 
   // --- option fields (mirrors InjectionOptions) ---------------------------
   std::chrono::milliseconds timeout{5000};
-  std::uintptr_t user_data{0};   // DllMain lpReserved (ManualMap)
-  OptionsType options{0};        // 0 == kDefaultManualMapOptions
-  std::uint32_t load_flags{0};   // LoadLibraryExW dwFlags
-  std::uint32_t image_shift{0};  // ManualMap base shift
+  std::uintptr_t user_data{0};  // DllMain lpReserved (ManualMap)
+  OptionsType options{0};       // 0 == kDefaultManualMapOptions
+  std::uint32_t load_flags{0};  // LoadLibraryExW dwFlags
+  std::size_t manual_map_metadata_bytes{0};  // ManualMap private tail reserve
   LogFn log{};
   void* log_context{nullptr};
 
@@ -247,7 +255,7 @@ struct InjectionParam
     out.user_data = user_data;
     out.options = options;
     out.load_flags = load_flags;
-    out.image_shift = image_shift;
+    out.manual_map_metadata_bytes = manual_map_metadata_bytes;
     out.log = log;
     out.log_context = log_context;
     out.dllmain_reserved = dllmain_reserved;
@@ -258,13 +266,30 @@ struct InjectionParam
 
 // Single-call API: `inject(param)`. Uses `param.process` when set, otherwise
 // opens `param.pid` (and closes it before returning).
-Result<InjectionResult> inject(const InjectionParam& param);
+VEIN_API Result<InjectionResult> inject(const InjectionParam& param);
 
-// Positional API (kept; `Options` is `InjectionOptions`).
-Result<InjectionResult> inject(std::uint32_t pid, const Image& image, InjectionType method, ExecutionType executor,
-                               const Options& options = {});
+// Fluent request builder. The Process reference is non-owning and must remain
+// alive until inject() returns. If both pid() and process() are called, the
+// last target setter wins.
+class InjectionBuilder
+{
+ public:
+  VEIN_API auto pid(std::uint32_t value) -> InjectionBuilder&;
+  VEIN_API auto process(Process& value) -> InjectionBuilder&;
+  VEIN_API auto image(const Image& value) -> InjectionBuilder&;
+  VEIN_API auto method(InjectionType value) -> InjectionBuilder&;
+  VEIN_API auto execution_type(ExecutionType value) -> InjectionBuilder&;
+  VEIN_API auto timeout(std::chrono::milliseconds value) -> InjectionBuilder&;
+  VEIN_API auto user_data(std::uintptr_t value) -> InjectionBuilder&;
+  VEIN_API auto options(OptionsType value) -> InjectionBuilder&;
+  VEIN_API auto load_flags(std::uint32_t value) -> InjectionBuilder&;
+  VEIN_API auto manual_map_metadata_bytes(std::size_t value) -> InjectionBuilder&;
+  VEIN_API auto log(LogFn callback, void* context = nullptr) -> InjectionBuilder&;
 
-Result<InjectionResult> inject(Process& process, const Image& image, InjectionType method, ExecutionType executor,
-                               const Options& options = {});
+  [[nodiscard]] VEIN_API auto inject() const -> Result<InjectionResult>;
+
+ private:
+  InjectionParam param_{};
+};
 
 }  // namespace vein

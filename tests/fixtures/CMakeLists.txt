@@ -20,6 +20,13 @@ target_compile_options(vein_fixture_native PRIVATE /GS)
 set_target_properties(vein_fixture_native PROPERTIES OUTPUT_NAME "vein_fixture_native"
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>")
 
+add_library(vein_fixture_second_native SHARED ${CMAKE_CURRENT_SOURCE_DIR}/fixture_second_dll.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/fixture_second.def)
+target_compile_definitions(vein_fixture_second_native PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_compile_options(vein_fixture_second_native PRIVATE /GS)
+set_target_properties(vein_fixture_second_native PROPERTIES OUTPUT_NAME "vein_fixture_second_native"
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>")
+
 add_library(vein_fixture_fail_native SHARED ${CMAKE_CURRENT_SOURCE_DIR}/fixture_fail_dll.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/fixture_fail.def)
 target_compile_definitions(vein_fixture_fail_native PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -88,4 +95,7 @@ if(TARGET vein_mm_module_test)
 endif()
 if(TARGET vein_hardening_test)
   add_dependencies(vein_hardening_test vein_fixture_native)
+endif()
+if(TARGET vein_cli_integration_test)
+  add_dependencies(vein_cli_integration_test vein_fixture_second_native)
 endif()

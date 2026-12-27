@@ -6,9 +6,9 @@
 #include <span>
 #include <vector>
 
-#include "peview/pe.hpp"
 #include "vein/core/arch.hpp"
 #include "vein/core/result.hpp"
+#include "vein/export.hpp"
 
 namespace vein
 {
@@ -73,14 +73,14 @@ class Image
 
   // Loads from disk; the source path is remembered so LoadLibraryX can hand
   // it to the target as a wide path string.
-  static auto load_file(const std::filesystem::path& path) -> Result<Image>;
+  VEIN_API static auto load_file(const std::filesystem::path& path) -> Result<Image>;
 
   // Path the image was loaded from (empty when built from memory).
   [[nodiscard]] auto source_path() const noexcept -> const std::filesystem::path&
   {
     return source_path_;
   }
-  static auto from_memory(std::span<const std::uint8_t> data) -> Result<Image>;
+  VEIN_API static auto from_memory(std::span<const std::uint8_t> data) -> Result<Image>;
 
   [[nodiscard]] auto arch() const noexcept -> Arch
   {
@@ -112,7 +112,7 @@ class Image
   {
     return sections_;
   }
-  [[nodiscard]] auto directory(std::uint32_t id) const noexcept -> DirectoryInfo;
+  [[nodiscard]] VEIN_API auto directory(std::uint32_t id) const noexcept -> DirectoryInfo;
 
   [[nodiscard]] auto file_alignment() const noexcept -> std::uint32_t
   {

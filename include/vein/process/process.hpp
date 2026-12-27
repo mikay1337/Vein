@@ -7,6 +7,7 @@
 #include "vein/core/arch.hpp"
 #include "vein/core/handle.hpp"
 #include "vein/core/result.hpp"
+#include "vein/export.hpp"
 
 namespace vein
 {
@@ -16,7 +17,7 @@ class Process
  public:
   Process() = default;
 
-  static auto open(std::uint32_t pid, std::uint32_t access = 0) -> Result<Process>;
+  VEIN_API static auto open(std::uint32_t pid, std::uint32_t access = 0) -> Result<Process>;
 
   [[nodiscard]] auto handle() const noexcept -> HANDLE
   {
@@ -49,6 +50,6 @@ class Process
 };
 
 // Detect the architecture of a process handle.
-auto process_arch(HANDLE handle) -> Arch;
+VEIN_API auto process_arch(HANDLE handle) -> Arch;
 
 }  // namespace vein

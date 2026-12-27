@@ -4,6 +4,8 @@
 #include <fstream>
 #include <system_error>
 
+#include "peview/pe.hpp"
+
 namespace vein
 {
 

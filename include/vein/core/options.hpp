@@ -1,12 +1,15 @@
 #pragma once
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <format>
 #include <functional>
 #include <string>
 #include <string_view>
 #include <utility>
+
+#include "vein/export.hpp"
 
 namespace vein
 {
@@ -83,7 +86,8 @@ constexpr auto has_option(OptionsType opt, auto option) -> bool
   return (opt & (1u << static_cast<OptionsType>(option))) != 0;
 }
 
-// Default ManualMap feature set: the v1/M9 pipeline behaviour. Cloaking and
+// Default ManualMap feature set: the v1/M9 pipeline behaviour. Base shifting
+// is opt-in; Vein chooses its internal shift when requested. Cloaking and
 // thread-creation bits are NOT in this set (they are unsupported anyway).
 // `InjectionOptions::options == 0` means "use these defaults"; composing any
 // explicit bitmask replaces them, so start from this value if you only want
@@ -91,7 +95,7 @@ constexpr auto has_option(OptionsType opt, auto option) -> bool
 //   auto bits = vein::unset_option(vein::kDefaultManualMapOptions,
 //                                  vein::ManualMapOptions::CleanDataDir);
 inline constexpr OptionsType kDefaultManualMapOptions =
-    make_options(ManualMapOptions::ShiftModuleBase, ManualMapOptions::RunUnderLdrLock, ManualMapOptions::CleanDataDir);
+    make_options(ManualMapOptions::RunUnderLdrLock, ManualMapOptions::CleanDataDir);
 
 // Bits that toggle a ManualMap pipeline stage/branch and are wired in M10.
 inline constexpr OptionsType kManualMapOptionsMask =
@@ -135,11 +139,9 @@ using LogFn = std::function<void(LogLevel, std::string_view, void*)>;
 
 // ---------------------------------------------------------------------------
 // InjectionOptions: the option payload of an injection (everything that is
-// not the target/image selection). `using Options = InjectionOptions` keeps
-// the positional inject(pid, image, method, executor, options) API and old
-// callers compiling. The aggregate request struct `vein::InjectionParam`
-// (vein.hpp) flattens these fields so it can be built with designated
-// initializers.
+// not the target/image selection). The aggregate request struct
+// `vein::InjectionParam` (vein.hpp) flattens these fields so it can be built
+// with designated initializers.
 // ---------------------------------------------------------------------------
 struct InjectionOptions
 {
@@ -159,10 +161,14 @@ struct InjectionOptions
   // LoadLibraryExW (LoadLibraryFlag bitmask). Ignored by other methods.
   std::uint32_t load_flags{0};
 
-  // ManualMap: place the mapped image at alloc_base + image_shift (bytes,
-  // 0 = disabled, rounded up to 0x10000; max 16 MiB after rounding). Requires
-  // ManualMapOptions::ShiftModuleBase (default on). Ignored by other methods.
-  std::uint32_t image_shift{0};
+  // ManualMap only: extra bytes reserved at the tail of the private image
+  // allocation for caller-owned tracking metadata. Non-zero requests force
+  // the allocate+copy path (SEC_IMAGE section views cannot be extended), and
+  // the rounded-up page range is reported back in
+  // InjectionResult::metadata_base/metadata_size. The range is mapped
+  // PAGE_READWRITE by the normal Protect stage and freed together with the
+  // image by release_image.
+  std::size_t manual_map_metadata_bytes{0};
 
   // Optional user-defined host-side log callback and its opaque context.
   LogFn log{};
@@ -229,59 +235,29 @@ struct LogSink
   }
 };
 
-inline auto thread_log_sink() noexcept -> LogSink&
-{
-  thread_local LogSink sink{};
-  return sink;
-}
+VEIN_API auto thread_log_sink() noexcept -> LogSink&;
 
-inline auto global_log_sink() noexcept -> LogSink&
-{
-  static LogSink sink{};
-  return sink;
-}
+VEIN_API auto global_log_sink() noexcept -> LogSink&;
 
-inline void set_global_log_sink(LogFn fn, void* context = nullptr)
-{
-  global_log_sink() = LogSink{std::move(fn), context};
-}
+VEIN_API void set_global_log_sink(LogFn fn, void* context = nullptr);
 
 // Sink resolved for the current host thread: thread-local scoped sink wins,
 // otherwise the global sink. Empty means logging is off for this call.
-inline auto active_log_sink() noexcept -> LogSink&
-{
-  auto& scoped = thread_log_sink();
-  if (scoped)
-    return scoped;
-  return global_log_sink();
-}
+VEIN_API auto active_log_sink() noexcept -> LogSink&;
 
-inline auto log_active() noexcept -> bool
-{
-  return static_cast<bool>(active_log_sink());
-}
+VEIN_API auto log_active() noexcept -> bool;
 
 // Installs a sink on the calling thread for the lifetime of the guard and
 // restores the previous one on destruction. Nested guards stack naturally.
 class ScopedLogSink
 {
  public:
-  ScopedLogSink(LogFn fn, void* context = nullptr) : previous_(thread_log_sink()), armed_(static_cast<bool>(fn))
-  {
-    // An empty callback does NOT mask an outer/global sink: it just leaves
-    // the previous sink in place.
-    if (armed_)
-      thread_log_sink() = LogSink{std::move(fn), context};
-  }
+  VEIN_API ScopedLogSink(LogFn fn, void* context = nullptr);
 
   ScopedLogSink(const ScopedLogSink&) = delete;
   ScopedLogSink& operator=(const ScopedLogSink&) = delete;
 
-  ~ScopedLogSink()
-  {
-    if (armed_)
-      thread_log_sink() = std::move(previous_);
-  }
+  VEIN_API ~ScopedLogSink();
 
  private:
   LogSink previous_{};
@@ -291,12 +267,7 @@ class ScopedLogSink
 // Emits an already-formatted message to the active sink (parameter-less form
 // used by the VEIN_LOG* macros) or to the explicit callback of `param` (used
 // by host code that already holds the InjectionParam).
-inline void emit_log(LogLevel level, std::string_view message)
-{
-  auto& sink = active_log_sink();
-  if (sink)
-    sink.fn(level, message, sink.context);
-}
+VEIN_API void emit_log(LogLevel level, std::string_view message);
 
 inline void log_message(const InjectionOptions& p, LogLevel level, std::string_view message)
 {

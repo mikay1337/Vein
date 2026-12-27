@@ -271,7 +271,6 @@ struct InjectionOptions {
   std::uintptr_t user_data{0};   // lpReserved DllMain(DLL_PROCESS_ATTACH)
   OptionsType options{0};        // 0 == kDefaultManualMapOptions
   std::uint32_t load_flags{0};   // LoadLibraryExW dwFlags
-  std::uint32_t image_shift{0};  // ManualMap base shift
   LogFn log{};                   // callback log user-defined (host-side)
   void* log_context{nullptr};
   // kompatibilitas: dllmain_reserved, flags
@@ -294,7 +293,6 @@ struct InjectionParam {
   std::uintptr_t user_data{0};
   OptionsType options{0};
   std::uint32_t load_flags{0};
-  std::uint32_t image_shift{0};
   LogFn log{};
   void* log_context{nullptr};
   std::uintptr_t dllmain_reserved{0};
@@ -308,20 +306,29 @@ Result<InjectionResult> inject(const InjectionParam& param);
 //                  LdrpLoadDllInternal
 //   ExecutionType: SetWindowsHookEx, QueueUserAPC, KernelCallback, FakeVEH
 
-Result<InjectionResult> inject(std::uint32_t pid,
-                               const Image& image,
-                               InjectionType method,
-                               ExecutionType executor,
-                               const InjectionOptions& options = {});
-
-Result<InjectionResult> inject(Process& process,
-                               const Image& image,
-                               InjectionType method,
-                               ExecutionType executor,
-                               const InjectionOptions& options = {});
+class InjectionBuilder {
+public:
+  InjectionBuilder& pid(std::uint32_t);
+  InjectionBuilder& process(Process&);
+  InjectionBuilder& image(const Image&);
+  InjectionBuilder& method(InjectionType);
+  InjectionBuilder& execution_type(ExecutionType);
+  InjectionBuilder& timeout(std::chrono::milliseconds);
+  InjectionBuilder& user_data(std::uintptr_t);
+  InjectionBuilder& options(OptionsType);
+  InjectionBuilder& load_flags(std::uint32_t);
+  InjectionBuilder& log(LogFn, void* context = nullptr);
+  Result<InjectionResult> inject() const;
+};
 
 } // namespace vein
 ```
+
+Public invocation has two styles: `InjectionParam` with `vein::inject(param)`,
+or the fluent `InjectionBuilder`. Positional injection overloads have been
+removed. `ManualMapOptions::ShiftModuleBase` is opt-in and omitted from the
+default options; when enabled, Vein chooses a system-RNG, 64 KiB-aligned shift
+between 64 KiB and 16 MiB. The caller cannot provide a numeric shift.
 
 - `vein/vein.hpp` sebagai single public include.
 - Engine internal templated (`Engine<TraitsX86>`, `Engine<TraitsX64>`) dengan

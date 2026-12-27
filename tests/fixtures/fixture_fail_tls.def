@@ -1,5 +1,5 @@
-; Undecorated export for the DllMain-FALSE-but-has-TLS fixture.
-LIBRARY vein_fixture_fail_tls
+; Undecorated export for the DllMain-FALSE-but-has-TLS fixture. The output
+; module name comes from the CMake target for native and cross-arch builds.
 EXPORTS
     fail_tls_cb_ran_value
     fail_thread_local_value

@@ -5,6 +5,20 @@
 namespace vein
 {
 
+RemoteMemory::RemoteMemory(const Process& process) noexcept : process_(process.handle()), target_arch_(process.arch())
+{
+}
+
+auto RemoteMemory::handle() const noexcept -> HANDLE
+{
+  return process_;
+}
+
+auto RemoteMemory::target_arch() const noexcept -> Arch
+{
+  return target_arch_;
+}
+
 auto RemoteMemory::fits_target_pointer(std::uintptr_t address) const noexcept -> bool
 {
   if (target_arch_ == Arch::X86)

@@ -27,6 +27,7 @@
 // discipline.
 
 #include <Windows.h>
+#include <bcrypt.h>
 
 #include <cstdint>
 #include <cstring>
@@ -601,12 +602,19 @@ auto section_protect(std::uint32_t characteristics) -> std::uint32_t
   return PAGE_READWRITE;  // conservative: never EXECUTE_READWRITE for unknown
 }
 
-auto rounded_image_shift(std::uint32_t image_shift) -> std::uint64_t
+auto choose_image_shift() -> Result<std::uint64_t>
 {
-  if (image_shift == 0)
-    return 0;
+  ULONG random_value = 0;
+  const NTSTATUS status = ::BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&random_value), sizeof(random_value),
+                                            BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+  if (status < 0)
+    return Result<std::uint64_t>::err(Error{ErrorCode::InternalError,
+                                            "BCryptGenRandom failed while selecting ManualMap image shift",
+                                            static_cast<std::int32_t>(status), 0});
+
   constexpr std::uint64_t kAllocGranularity = 0x10000ull;
-  return (static_cast<std::uint64_t>(image_shift) + kAllocGranularity - 1) & ~(kAllocGranularity - 1);
+  constexpr ULONG kShiftSlots = 256;  // 64 KiB..16 MiB, inclusive
+  return Result<std::uint64_t>::ok((1ull + (random_value % kShiftSlots)) * kAllocGranularity);
 }
 
 // Tries to map the file image as a SEC_IMAGE section view into the target and
@@ -1301,9 +1309,17 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   if (size_of_image > (64ull << 20))
     return Result<InjectionResult>::err(ErrorCode::InvalidImage, "SizeOfImage too large");
 
-  const std::uint64_t shift = opted(ManualMapOptions::ShiftModuleBase) ? rounded_image_shift(options.image_shift) : 0;
+  std::uint64_t shift = 0;
+  if (opted(ManualMapOptions::ShiftModuleBase))
+  {
+    auto selected_shift = choose_image_shift();
+    if (!selected_shift)
+      return Result<InjectionResult>::err(selected_shift.error());
+    shift = selected_shift.value();
+  }
   if (shift > std::numeric_limits<std::uint64_t>::max() - size_of_image)
-    return Result<InjectionResult>::err(ErrorCode::InvalidArgument, "image_shift + SizeOfImage overflows");
+    return Result<InjectionResult>::err(ErrorCode::InvalidArgument,
+                                        "Vein-selected image shift + SizeOfImage overflows");
   // Page-rounded image span: the embedded loader metadata tail is placed after
   // it, so the tail always starts on a fresh page.
   const std::uint64_t image_span = align_up64(size_of_image, 0x1000);
@@ -1322,6 +1338,18 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
   const bool run_dllmain = !opted(ManualMapOptions::NoRunDllMain);
   const bool set_page_protections = !opted(ManualMapOptions::NoSetPageProtections);
   const bool clean_dirs = opted(ManualMapOptions::CleanDataDir);
+  // Caller-owned tracking metadata is placed in a page-aligned tail of the
+  // private image allocation. A SEC_IMAGE view cannot be extended, so a
+  // non-zero reservation always forces the allocate+copy path.
+  std::uint64_t metadata_tail_size = 0;
+  if (options.manual_map_metadata_bytes != 0)
+  {
+    if (options.manual_map_metadata_bytes > std::numeric_limits<std::uint64_t>::max() - 0xFFFull)
+      return Result<InjectionResult>::err(ErrorCode::InvalidArgument, "ManualMap metadata reservation overflows");
+    metadata_tail_size = align_up64(static_cast<std::uint64_t>(options.manual_map_metadata_bytes), 0x1000);
+    if (metadata_tail_size > (64ull << 20))
+      return Result<InjectionResult>::err(ErrorCode::InvalidArgument, "ManualMap metadata reservation is too large");
+  }
 
   // M9.6 loader-owned TLS: probe the target ntdll exact-build gate up front
   // (it does not depend on the image allocation) so a PrivateAllocation can
@@ -1363,8 +1391,9 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
 
   // Section mapping default for file-backed images with no shift: map a
   // SEC_IMAGE view into the target. Any failure falls back to allocate+copy.
-  // `ManualMapOptions::MapFromMemory` forces the allocate+copy path instead.
-  const bool allow_section_view = !opted(ManualMapOptions::MapFromMemory);
+  // `ManualMapOptions::MapFromMemory` forces the allocate+copy path instead;
+  // a metadata tail reservation also requires the private allocation.
+  const bool allow_section_view = !opted(ManualMapOptions::MapFromMemory) && metadata_tail_size == 0;
   if (shift == 0 && allow_section_view)
   {
     std::uintptr_t view_base = 0;
@@ -1387,6 +1416,12 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
         return Result<InjectionResult>::err(ErrorCode::InvalidArgument, "image allocation + loader metadata overflows");
       alloc_size += loader_layout.size;
     }
+    if (metadata_tail_size != 0)
+    {
+      if (alloc_size > std::numeric_limits<std::uint64_t>::max() - metadata_tail_size)
+        return Result<InjectionResult>::err(ErrorCode::InvalidArgument, "image allocation + tracking metadata overflows");
+      alloc_size += metadata_tail_size;
+    }
     total_size = alloc_size;
     // RWX for staging: in-target TLS callbacks and DllMain execute from the
     // mapped image before the host flips sections to their loader protections
@@ -1408,7 +1443,9 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
 
   // SectionView keeps its metadata in a separate allocation; the private path
   // uses the tail reserved above. Both share the same block layout so the stub
-  // treats them identically.
+  // treats them identically. Caller-owned tracking metadata sits after the
+  // embedded loader aux tail, in the same private allocation.
+  std::uintptr_t metadata_base = 0;
   if (want_loader_aux && alloc_kind == RemoteAllocKind::PrivateAllocation)
   {
     loader_aux_base = alloc_base + static_cast<std::uintptr_t>(shift) + static_cast<std::uintptr_t>(image_span);
@@ -1422,6 +1459,12 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
                    : mem.allocate(0, static_cast<std::size_t>(loader_layout.size), PAGE_READWRITE);
     if (aux)
       loader_aux_base = aux.value();
+  }
+  if (metadata_tail_size != 0 && alloc_kind == RemoteAllocKind::PrivateAllocation)
+  {
+    const std::uint64_t embedded_aux_size = want_loader_aux ? loader_layout.size : 0;
+    metadata_base = alloc_base + static_cast<std::uintptr_t>(shift) + static_cast<std::uintptr_t>(image_span) +
+                    static_cast<std::uintptr_t>(embedded_aux_size);
   }
 
   // Stub-visible state slot: inside the metadata block for both placements.
@@ -1895,6 +1938,13 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
       if (auto pr = mem.protect(loader_aux_base, static_cast<std::size_t>(loader_aux_size), PAGE_READWRITE); !pr)
         return fail_after_stub(pr.error(), MapStage::Protect);
     }
+    // Tracking metadata stays writable for the caller (and later unload
+    // progress updates) but never executable.
+    if (metadata_base != 0 && metadata_tail_size != 0)
+    {
+      if (auto pr = mem.protect(metadata_base, static_cast<std::size_t>(metadata_tail_size), PAGE_READWRITE); !pr)
+        return fail_after_stub(pr.error(), MapStage::Protect);
+    }
   }
 
   // M9.5 Cleanup stage (host-side): scrub selected data directories now that
@@ -1963,6 +2013,8 @@ auto inject_manual_map(Process& process, const Image& image, remote::ExecutionMe
     // to the returned result.
     result.import_rollback_block = unload_guard.release();
     unload_block = 0;
+    result.metadata_base = metadata_base;
+    result.metadata_size = static_cast<std::size_t>(metadata_tail_size);
     result = apply_cleanup_outcome(std::move(result), cleanup_result);
     result.module_result = static_cast<std::int64_t>(dllmain_result_value);
     VEIN_LOG("ManualMap complete: stage={} loader_tls_owned={} base=0x{:X}", map_stage_name(result.stage),

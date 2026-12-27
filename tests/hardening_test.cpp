@@ -28,6 +28,48 @@
 namespace
 {
 
+// Test-only migration adapters route legacy-shaped test cases through the
+// aggregate request API; these overloads are not part of the library header.
+auto inject_test(vein::Process& process, const vein::Image& image, vein::InjectionType method,
+                 vein::ExecutionType executor, const vein::Options& options = {}) -> vein::Result<vein::InjectionResult>
+{
+  vein::InjectionParam param{
+      .process = &process,
+      .image = image,
+      .method = method,
+      .execution_type = executor,
+      .timeout = options.timeout,
+      .user_data = options.user_data,
+      .options = options.options,
+      .load_flags = options.load_flags,
+      .log = options.log,
+      .log_context = options.log_context,
+      .dllmain_reserved = options.dllmain_reserved,
+      .flags = options.flags,
+  };
+  return vein::inject(param);
+}
+
+auto inject_test(std::uint32_t pid, const vein::Image& image, vein::InjectionType method, vein::ExecutionType executor,
+                 const vein::Options& options = {}) -> vein::Result<vein::InjectionResult>
+{
+  vein::InjectionParam param{
+      .pid = pid,
+      .image = image,
+      .method = method,
+      .execution_type = executor,
+      .timeout = options.timeout,
+      .user_data = options.user_data,
+      .options = options.options,
+      .load_flags = options.load_flags,
+      .log = options.log,
+      .log_context = options.log_context,
+      .dllmain_reserved = options.dllmain_reserved,
+      .flags = options.flags,
+  };
+  return vein::inject(param);
+}
+
 int g_failures = 0;
 
 void check(bool cond, const char* what)
@@ -136,7 +178,7 @@ void test_stress(vein::Process& self, int iterations)
   int loader_owned = 0;
   for (int i = 0; i < iterations; ++i)
   {
-    auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
+    auto res = inject_test(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
     if (!res)
     {
       std::println("    iter {} FAILED: {}", i, res.error().message);
@@ -189,19 +231,19 @@ void test_failures(vein::Process& self)
 
   // pid 0 (host-side validation, no target access).
   {
-    auto res = vein::inject(0u, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
+    auto res = inject_test(0u, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
     check(!res.success(), "pid 0 rejected");
   }
   // Nonexistent pid (OpenProcess must fail, not crash).
   {
     auto res =
-        vein::inject(0x7FFFFFFFu, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
+        inject_test(0x7FFFFFFFu, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
     check(!res.success(), "nonexistent pid rejected");
   }
   // Empty / default-constructed image.
   {
     const vein::Image empty;
-    auto res = vein::inject(self, empty, vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
+    auto res = inject_test(self, empty, vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
     check(!res.success() && res.error().code == vein::ErrorCode::InvalidImage, "empty image rejected");
   }
   // Non-DLL image: the test exe itself (an EXE) must be rejected.
@@ -211,7 +253,7 @@ void test_failures(vein::Process& self)
     check(exe.success(), "exe image loads for parse");
     if (exe)
     {
-      auto res = vein::inject(self, exe.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
+      auto res = inject_test(self, exe.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
       check(!res.success() && res.error().code == vein::ErrorCode::InvalidImage, "non-DLL (EXE) image rejected");
     }
   }
@@ -265,7 +307,7 @@ void test_rwx_residue(vein::Process& self)
   if (!img)
     return;
 
-  auto res = vein::inject(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
+  auto res = inject_test(self, img.value(), vein::InjectionType::ManualMap, vein::ExecutionType::NtCreateThreadEx);
   check(res.success(), "ManualMap succeeds");
   if (!res)
     return;

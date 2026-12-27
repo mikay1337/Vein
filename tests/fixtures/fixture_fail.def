@@ -1,3 +1,2 @@
-; The failing fixture exports nothing (DllMain returns FALSE); this file
-; only keeps the LIBRARY name consistent with fixture.def.
-LIBRARY vein_fixture_fail
+; The failing fixture exports nothing (DllMain returns FALSE). The output
+; module name comes from the CMake target for native and cross-arch builds.
