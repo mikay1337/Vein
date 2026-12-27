@@ -1,8 +1,8 @@
 # PRD — Vein
 
-**Status:** v1 selesai (M0-M6); M7 selesai; M8 ditunda (`docs/M8-NOTES.md`); M9 selesai (M9.0-M9.8 + backlog C1-C8, lihat `docs/M9.md`)
+**Status:** v1 selesai (M0-M6); M7 selesai; M8 ditunda (`docs/M8-NOTES.md`); M9 selesai (M9.0-M9.8 + C1-C8 dan audit follow-up, lihat `docs/M9.md`)
 **Branch:** `dev`
-**Tanggal:** 2026-12-18
+**Tanggal:** 2026-12-27
 **Referensi:** kode legacy `Injector/` (hanya ada di branch `main`; tidak lagi
 ada di branch pengembangan)
 
@@ -21,13 +21,12 @@ eksekusi (`NtCreateThreadEx`, `ThreadHijack`) dengan perbaikan menyeluruh pada b
 lifetime, kode generasi, penanganan error, dan portabilitas arsitektur yang ditemukan
 di kode lama.
 
-Fitur tambahan direncanakan sebagai perluasan post-v1 (FR-12 s.d. FR-14, milestone
-M7–M9): varian injeksi berbasis loader (`LoadLibraryExW`, `LdrLoadDll`,
-`LdrpLoadDll`, `LdrpLoadDllInternal`), metode eksekusi shellcode tambahan
-(`SetWindowsHookEx`, `QueueUserAPC`, `KernelCallback`, `FakeVEH`), dan fitur
-ManualMap tambahan (section mapping, loader lock, shift image, clean data
-directories, TLS loader-owned, SEH x86). Fitur-fitur ini **belum
-diimplementasikan**; status implementasi saat ini tercatat di §14a–§14c.
+Fitur post-v1 (FR-12 s.d. FR-14, milestone M7–M9) mencakup varian injeksi
+berbasis loader, metode eksekusi shellcode tambahan, dan fitur ManualMap.
+Statusnya berbeda per fitur: `LoadLibraryExW`/`LdrLoadDll` dan fitur ManualMap
+M9 selesai; `LdrpLoadDll`/`LdrpLoadDllInternal` tetap `Unsupported`; metode
+eksekusi tambahan M8 ditunda. Status rinci tercatat di §14a–§14c dan
+`docs/M8-NOTES.md`.
 
 ### 1.1 Tujuan
 
@@ -523,7 +522,7 @@ Keputusan kunci:
 | M6 | Hardening: stress test, failure-path test, dokumentasi akhir | Kriteria penerimaan terpenuhi |
 | M7 | Metode injeksi loader: `LoadLibraryExW` (flag), `LdrLoadDll`; internal `LdrpLoadDll`/`LdrpLoadDllInternal` ter-gate | Integration test loader |
 | M8 | Metode eksekusi tambahan: `QueueUserAPC`, `SetWindowsHookEx`, `KernelCallback`, `FakeVEH` — **ditunda** (WIP di branch `wip/m8-execution-methods`, lihat `docs/M8-NOTES.md`) | Integration test eksekusi baru |
-| M9 | Fitur ManualMap tambahan: section mapping, loader lock, shift image, clean data directories, TLS loader-owned (jalur sukses + rollback), SEH x86 - **selesai (M9.0-M9.8 + C1-C8)** | Integration test ManualMap lanjutan |
+| M9 | Fitur ManualMap tambahan: section mapping, loader lock, shift image, clean data directories, TLS loader-owned (jalur sukses + rollback), SEH x86, retry-safe release dan cleanup error-path - **selesai (M9.0-M9.8 + C1-C8 + audit follow-up)** | Integration test ManualMap lanjutan; x64/x86 ctest 7/7 |
 
 ---
 
@@ -539,7 +538,7 @@ Keputusan kunci:
 | API internal ntdll (`LdrpLoadDll`, `LdrpLoadDllInternal`, `LdrpHandleTlsData`) berubah antar build Windows | RVA/signature salah → crash target | Resolusi simbol dari PDB target + validasi prologue in-target (fallback: tabel exact-build TimeDateStamp); fallback manual/error eksplisit; tidak pernah menebak alamat |
 | Metode eksekusi non-thread (`SetWindowsHookEx`, `KernelCallback`, `FakeVEH`) bergantung GUI-thread / undocumented callback / exception terpicu | Hang, proses target mati, atau stub UAF | Prasyarat terverifikasi sebelum trigger; timeout + quarantine (tidak free) pada keraguan; uji terisolasi per metode |
 | Clean data directories / shift image menyentuh citra setelah DllMain | Merusak IAT/tabel exception yang sudah terdaftar | Jalankan setelah Protect; jangan sentuh direktori yang masih direferensikan runtime; verifikasi fixture |
-| Rollback TLS loader-owned setelah `LdrpHandleTlsData` berhasil | Dangling pointer di `PEB->Ldr`/`LdrpTlsList` atau double-free; `LdrpTlsList` bertambah satu node per injeksi | **Teratasi (M9 C2/C3)**: rollback lewat `LdrpReleaseTlsEntry` yang terverifikasi; bila gate tidak tersedia, hasil loader-owned tetap tidak boleh di-release dan kegagalan pasca-TLS me-leak eksplisit |
+| Rollback TLS loader-owned setelah `LdrpHandleTlsData` berhasil | Dangling pointer di `PEB->Ldr`/`LdrpTlsList` atau double-free; `LdrpTlsList` bertambah satu node per injeksi | **Teratasi (M9 C2/C3)**: rollback lewat `LdrpReleaseTlsEntry` yang terverifikasi; bila rollback gate tidak tersedia, release ditolak tanpa unmap citra. `release_image` mencatat progres dan aman di-retry setelah kegagalan parsial |
 
 ---
 
@@ -620,13 +619,15 @@ Keputusan kunci:
   section raw di VirtualAddress); semua pencarian memakai koordinat identitas
   `rva_to_mapped_offset`. Stub ManualMap mempertahankan IAT/TLS writable;
   `Protect` per-section dijalankan host setelah stub sukses.
-- TLS: stub menginstal blok hanya di slot thread injeksi, menjalankan
+- TLS (status historis M4): stub awalnya hanya menginstal blok di slot thread
+  injeksi, menjalankan
   callback + `DllMain`, lalu membersihkan slot dan `HeapFree` sebelum return
   (slot yang tertinggal membuat loader membebaskan blok dua kali ->
   `0xC0000374`). Keterbatasan yang sama seperti legacy: TLS citra termap
-  hanya dijamin selama injeksi itu sendiri. Jalur loader-owned
-  (`LdrpHandleTlsData`) ditunda sebagai hardening lanjutan (butuh entry
-  ter-link ke loader list, RVA exact-build, tidak menjalankan callback).
+  hanya dijamin selama injeksi itu sendiri pada saat M4. M9 menambahkan jalur
+  loader-owned (`LdrpHandleTlsData`) yang digate PDB/prologue dengan fallback
+  TLS manual; rollback memakai `LdrpReleaseTlsEntry` terverifikasi. Detail
+  aktual dan batasan gate ada di `docs/M9.md`.
 - Bug x86 yang diperbaiki selama M4:
   - Frame x86 `FindModuleByName`/`FindExport` menimpa callee-saved regs
     ter-push (`[ebp-4/-8]` = saved ebx/esi) dengan local -> locals digeser

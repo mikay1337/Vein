@@ -558,10 +558,12 @@ everywhere until the per-build resolver lands.
     `remote_loader_aux_base` / `remote_loader_aux_size`, and
     `release_image` unlinks the node with the loader's own helper before
     unmapping the image.
-  - Without that gate the stub nulls `ModuleEntry`, the dummy page is freed
-    before `inject` returns (a `SectionView` block is then not reported), and
-    `release_image` refuses a `loader_tls_owned` result because the node
-    cannot be unlinked safely.
+  - If adoption succeeds but the rollback gate is unavailable, the stub nulls
+    `ModuleEntry` and frees the dummy page before `inject` returns; that result
+    cannot be safely released and `release_image` returns `Unsupported` without
+    unmapping it. When the gate is available, release is retry-safe: completed
+    rollback steps are recorded in the mutable `InjectionResult`, and calling
+    `release_image` again after success is a no-op success.
   The dummy block placement is `SectionView` -> separate RW allocation, or
   `PrivateAllocation` -> embedded in a page after the image inside the same
   allocation (`remote_alloc_base + image_shift + round_up(SizeOfImage)`).
